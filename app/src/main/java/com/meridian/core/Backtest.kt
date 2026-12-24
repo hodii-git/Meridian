@@ -18,6 +18,13 @@ data class Report(val returnPct: Double, val maxDrawdownPct: Double, val trades:
     /** A minimum bar, not proof of an edge. */
     val passes get() = trades.size >= 30 && returnPct > 0 && profitFactor >= 1.2 && maxDrawdownPct < 25
 
+    /** Why it did not pass, in plain words. Empty when it did. */
+    val failures get() = listOfNotNull(
+        "only ${trades.size} trades (needs 30)".takeIf { trades.size < 30 },
+        "lost money".takeIf { returnPct <= 0 },
+        "profit factor %.2f (needs 1.20)".format(profitFactor).takeIf { profitFactor < 1.2 },
+        "drawdown %.0f%% (limit 25%%)".format(maxDrawdownPct).takeIf { maxDrawdownPct >= 25 })
+
     override fun toString() = "return %.1f%% | max drawdown %.1f%% | %d trades | win %.0f%% | profit factor %.2f | avg %.2fR"
         .format(returnPct, maxDrawdownPct, trades.size, winRate, profitFactor, avgR)
 }
@@ -80,7 +87,7 @@ object Backtest {
      * Walk-forward: pick parameters on a training window, score them on the NEXT unseen window, roll on.
      * Only the unseen windows are reported.
      */
-    fun walkForward(c: List<Candle>, risk: Risk, costs: Costs = Costs(), train: Int = 2190, test: Int = 540): Pair<Report, Params> {
+    fun walkForward(c: List<Candle>, risk: Risk, costs: Costs = Costs(), train: Int = 2190, test: Int = 540, progress: (Int, Int) -> Unit = { _, _ -> }): Pair<Report, Params> {
         require(c.size >= train + test) { "Need at least ${train + test} candles, have ${c.size}" }
         var equityFactor = 1.0
         var peak = 1.0
@@ -91,7 +98,10 @@ object Backtest {
             val r = run(c, p, risk, costs, a, b)
             if (r.trades.size < 10) -1e9 else r.returnPct / (r.maxDrawdownPct + 1)
         }!!
+        val windows = (c.size - train + test - 1) / test
+        var done = 0
         while (at < c.size) {
+            progress(++done, windows)
             val end = min(at + test, c.size)
             val r = run(c, bestOn(at - train, at), risk, costs, at, end)
             // Conservative joined drawdown: each window's drawdown measured from the running peak

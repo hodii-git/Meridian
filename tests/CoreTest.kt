@@ -100,5 +100,15 @@ fun main() {
         val e = Engine(x, Mem(), cfg) {}; e.cycle(); check(x.prepares == 0); x.pos = null; e.cycle(); check(x.prepares == 1)
     }
     t("manual close flattens and removes the stop") { val x = Fake(breakout()); val e = Engine(x, Mem(), cfg) {}; e.cycle(); e.closeSymbol("BTCUSDT"); check(x.pos == null && x.stops.isEmpty()) }
+    t("breakout levels match the next signal") {
+        val d = List(260) { bar(it, 100.0, 100.0) }; val (hi, lo) = Series(d, Params()).breakoutLevels(259)
+        check(hi == 101.0 && lo == 99.0)
+        check(Series(d + bar(260, 100.0, hi + 0.5), Params()).signal(260) == Side.LONG)
+    }
+    t("walk-forward reports progress and reasons") {
+        var last = 0 to 0; val d = List(4000) { bar(it, 100.0, 100.0) }
+        val r = Backtest.walkForward(d, Risk()) { a, b -> last = a to b }.first
+        check(last.first == last.second && last.first > 0 && r.failures.isNotEmpty())
+    }
     println("$passed tests passed")
 }

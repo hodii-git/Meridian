@@ -5,8 +5,8 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-    <application android:label="Meridian" android:icon="@drawable/icon" android:allowBackup="false"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+    <application android:label="Meridian" android:icon="@mipmap/ic_launcher" android:allowBackup="false"
+        android:theme="@style/Meridian">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

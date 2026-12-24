@@ -44,6 +44,12 @@ class Series(val candles: List<Candle>, val p: Params) {
         }
     }
 
+    /** Prices the NEXT candle close must beat to signal: (above for long, below for short). */
+    fun breakoutLevels(i: Int): Pair<Double, Double> {
+        val window = candles.subList(max(0, i + 1 - p.entryLen), i + 1)
+        return window.maxOf { it.high } to window.minOf { it.low }
+    }
+
     fun initialStop(side: Side, entry: Double, i: Int) = entry - side.sign * p.stopAtr * atr[i]
 
     /** Chandelier trail from the best price since entry. The stop only ever tightens. */

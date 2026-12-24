@@ -89,13 +89,14 @@ class Binance(private val key: String, private val secret: String, testnet: Bool
     override fun candles(symbol: String, interval: String, limit: Int) = klines(symbol, interval, limit, null).filter { it.closeTime < now() }
 
     /** Paged history for backtests, oldest first. */
-    fun history(symbol: String, interval: String, total: Int): List<Candle> {
+    fun history(symbol: String, interval: String, total: Int, progress: (Int) -> Unit = {}): List<Candle> {
         val all = ArrayList<Candle>()
         var end: Long? = null
         while (all.size < total) {
             val page = klines(symbol, interval, 1500, end)
             if (page.isEmpty()) break
             all.addAll(0, page)
+            progress(minOf(all.size, total))
             end = page.first().openTime - 1
             if (page.size < 1500) break
         }
