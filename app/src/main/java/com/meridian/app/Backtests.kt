@@ -9,7 +9,7 @@ import java.util.Locale
 import java.util.TimeZone
 
 /** Real market history, paced to stay inside Binance's public rate limits. */
-private class BinanceHistory(private val cancelled: () -> Boolean) : History {
+private class BinanceHistory(private val cache: CandleCache, private val cancelled: () -> Boolean) : History {
     private val api = Binance("", "", testnet = false)
 
     private fun <T> paced(wait: Long, f: () -> T): T {
@@ -41,13 +41,13 @@ private class BinanceHistory(private val cancelled: () -> Boolean) : History {
     }
 
     override fun universe() = paced(100) { api.universe() }
-    override fun twoHour(symbol: String, start: Long, end: Long) = pages(symbol, "2h", start, end, 499, 60)
-    override fun oneMinute(symbol: String, start: Long, end: Long) = pages(symbol, "1m", start, end, 1500, 300)
-    override fun funding(symbol: String, start: Long, end: Long) = paced(650) { api.funding(symbol, start, end) }
+    override fun twoHour(symbol: String, start: Long, end: Long) = cache.candles(symbol, "2h", start, end) { a, b -> pages(symbol, "2h", a, b, 499, 60) }
+    override fun oneMinute(symbol: String, start: Long, end: Long) = cache.candles(symbol, "1m", start, end) { a, b -> pages(symbol, "1m", a, b, 1500, 300) }
+    override fun funding(symbol: String, start: Long, end: Long) = cache.funding(symbol, start, end) { a, b -> paced(650) { api.funding(symbol, a, b) } }
 }
 
 /** Runs one backtest in the background and keeps what the screen shows. */
-class Backtests(private val settings: Settings) {
+class Backtests(private val settings: Settings, private val cache: CandleCache, private val done: () -> Unit) {
     @Volatile private var cancel = false
     @Volatile private var running = false
     private var status = ""
@@ -82,11 +82,12 @@ class Backtests(private val settings: Settings) {
         Thread {
             try {
                 val stamp = utc("dd MMM yy HH:mm")
-                Backtest(BinanceHistory { cancel }, settings.model, risk, balance, halts, { cancel },
+                Backtest(BinanceHistory(cache) { cancel }, settings.model, risk, balance, halts, { cancel },
                     { t, line -> add("${stamp.format(Date(t))}  $line") },
                     { p -> update(p, "Running: ${day.format(Date(p.time))}") }, ::loading).run(from, to)
                 finish(if (cancel) "Stopped early" else "Done")
             } catch (e: Exception) { finish(if (cancel) "Stopped early" else "Failed: ${e.message}") }
+            finally { done() }
         }.start()
     }
 

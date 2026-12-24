@@ -292,7 +292,14 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
     }));
     return card("Short signals", [mkt.rows.length ? rows : empty("No tired top gainer in the last scan."), h("p", { class: "small muted", style: "margin:0" }, "Last scan " + when(mkt.at))]);
   }
-  var bt = null, btForm = { from: "2026-01-01", to: new Date().toISOString().slice(0, 10), balance: "10000", lev: null, halts: false }, busyBt = false;
+  var bt = null, btForm = { from: "2026-01-01", to: "", balance: "10000", lev: null, halts: false }, busyBt = false;
+  function today() { return new Date().toISOString().slice(0, 10); }
+  var btLoaded = false;
+  function btSettings() {
+    return card("Backtest settings", [btField("from", "From", "date"), btField("to", "To (blank means today)", "date"), btField("balance", "Starting balance (USDT)", "number"), btField("lev", "Backtest leverage (1 to 20)", "number"),
+      btn("Safety halts (3% day, 15% drawdown): " + (btForm.halts ? "on" : "off"), "btn", function () { btForm.halts = !btForm.halts; render(); }),
+      btn("Save backtest settings", "btn primary", function () { call("btSave", btForm).then(function () { msg = "Saved."; render(); window.scrollTo(0, 0); }, fail); })]);
+  }
   function btField(key, label, type) {
     var i = h("input", { id: "bt_" + key, type: type, value: btForm[key] != null ? btForm[key] : (bot ? bot.lev : "10") });
     i.addEventListener("input", function () { btForm[key] = i.value; });
@@ -342,16 +349,15 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
   function testView() {
     var run = bt && bt.running;
     var note = function (t) { return h("p", { class: "small muted", style: "margin:0" }, t); };
-    var out = trendViews().concat([card("Backtest", [btField("from", "From", "date"), btField("to", "To", "date"), btField("balance", "Starting balance (USDT)", "number"), btField("lev", "Leverage (1 to 20)", "number"),
-      btn("Safety halts (3% day, 15% drawdown): " + (btForm.halts ? "on" : "off"), "btn", function () { btForm.halts = !btForm.halts; render(); }),
+    var out = trendViews().concat([card("Backtest", [note(btForm.from + " to " + (btForm.to || "today") + " · " + btForm.balance + " USDT · " + (btForm.lev || (bot ? bot.lev : "10")) + "x · halts " + (btForm.halts ? "on" : "off") + ". Change these under Backtest settings on the Bot tab."),
       run ? btn("Stop backtest", "btn danger", function () { call("btStop").catch(fail); }) : btn("Run backtest", "btn primary", function () {
         document.activeElement.blur();
-        call("btStart", { from: btForm.from, to: btForm.to, balance: btForm.balance, lev: btForm.lev || (bot ? bot.lev : "10"), halts: btForm.halts }).then(function () { msg = ""; pull(); }, fail);
+        call("btStart", { from: btForm.from, to: btForm.to || today(), balance: btForm.balance, lev: btForm.lev || (bot ? bot.lev : "10"), halts: btForm.halts }).then(function () { msg = ""; pull(); }, fail);
       }),
       run ? h("div", { class: "bar", role: "progressbar", "aria-valuenow": bt.percent, "aria-valuemin": 0, "aria-valuemax": 100 }, h("i", { style: "width:" + bt.percent + "%" })) : null,
       run ? h("span", { class: "small", "aria-live": "polite" }, bt.percent + "% · " + bt.step) : null,
       msg ? h("p", { class: "err" }, msg) : null,
-      note("2 minute candles for entries and exits, 2 hour signals. Long periods can take a long time, so keep the app open.")])]);
+      note("2 minute candles for entries and exits, 2 hour signals. Long periods can take a long time, so it keeps running if you close the app. Downloaded prices are saved for next time.")])]);
     if (!bt || !bt.status) return out.concat(research());
     var ret = (bt.equity / bt.start - 1) * 100;
     out.push(h("section", { class: "hero" },
@@ -410,6 +416,7 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
         call("save", { key: $("key").value, secret: $("secret").value, symbols: $("symbols").value, risk: $("risk").value, lev: $("lev").value }).then(function () { form = {}; msg = "Saved."; err = histErr = ""; snap = hist = mkt = trend = null; lastMkt = lastTrend = 0; pull(); }, fail);
         window.scrollTo(0, 0);
       }), h("p", { class: "small muted" }, b.hasKey ? "An API key is saved." : "No API key saved.")]));
+    out.push(btSettings());
     out.push(card("Controls", h("div", { class: "row wrapRow" }, btn("Reset after a halt", "btn", function () { call("reset").then(function () { msg = "Halt cleared."; pull(); }, fail); }), btn("Allow background running", "btn", function () { call("battery").catch(fail); }))));
     out.push(card("Activity", h("pre", { class: "log" }, b.log || "Nothing yet.")));
     return out;
@@ -430,7 +437,7 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
   var trend = null, lastTrend = 0, busyTrend = false, busy = false, lastHist = 0, lastMkt = 0, busyMkt = false;
   function pull() {
     if (!unlocked || document.hidden) return;
-    call("bot").then(function (b) { bot = b; if (!(overlay && overlay !== "menu")) render(); }, fail);
+    call("bot").then(function (b) { bot = b; if (!btLoaded) { btLoaded = true; if (b.bt) btForm = b.bt; } if (!(overlay && overlay !== "menu")) render(); }, fail);
     if (tab === "home" && !busy) { busy = true; call("snapshot").then(function (s) { busy = false; snap = s; err = ""; if (!overlay) render(); }, function (e) { busy = false; err = String(e); if (!overlay) render(); }); }
     if (tab === "home" && !busyMkt && Date.now() - lastMkt > 15000) { busyMkt = true; call("market").then(function (x) { busyMkt = false; lastMkt = Date.now(); mkt = x; if (!overlay) render(); }, function () { busyMkt = false; }); }
     if (tab === "home" && !busyTrend && Date.now() - lastTrend > 60000) { busyTrend = true; call("trend").then(function (x) { busyTrend = false; lastTrend = Date.now(); trend = x; if (!overlay) render(); }, function () { busyTrend = false; }); }

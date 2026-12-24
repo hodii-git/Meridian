@@ -94,7 +94,12 @@ class MainActivity : Activity() {
             "market" -> return market()
             "trend" -> return trendMarket()
             "backtest" -> trendBacktest()
-            "btStart" -> { backtests.start(a); keepScreenOn(true); return ok }
+            "btStart" -> {
+                WorkService.begin(this)
+                try { backtests.start(a) } catch (e: Exception) { WorkService.end(); throw e }
+                keepScreenOn(true); return ok
+            }
+            "btSave" -> settings.store.put("bt", a.toString())
             "btStop" -> { backtests.stop(); return ok }
             "bt" -> return backtests.state().also { if (!it.optBoolean("running")) keepScreenOn(false) }
             "start" -> {
@@ -121,7 +126,7 @@ class MainActivity : Activity() {
         return ok
     }
 
-    private val backtests by lazy { Backtests(settings) }
+    private val backtests by lazy { WorkService.backtests(this) }
     private fun keepScreenOn(on: Boolean) = runOnUiThread {
         if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -161,7 +166,8 @@ class MainActivity : Activity() {
         val result = settings.store.get("result.portfolio")?.let { JSONObject(it) }
         val mode = if (settings.live) "live" else "test"
         return JSONObject().put("live", settings.live).put("running", settings.running)
-            .put("testing", testing).put("progress", progress).put("percent", percent)
+            .put("testing", WorkService.testing).put("progress", WorkService.progress).put("percent", WorkService.percent)
+            .put("bt", settings.store.get("bt")?.let { JSONObject(it) } ?: JSONObject.NULL)
             .put("result", result ?: JSONObject.NULL).put("passed", settings.passed()).put("symbolText", settings.symbols.joinToString(","))
             .put("status", if (settings.running) settings.store.get("status") ?: "Starting" else "The bot is stopped")
             .put("risk", settings.store.get("risk7") ?: "0.5").put("lev", settings.store.get("leverage") ?: "10")
@@ -209,14 +215,13 @@ class MainActivity : Activity() {
     }
 
     private val market = Binance("", "", testnet = false) // public prices, no keys
-    @Volatile private var testing = false
-    @Volatile private var progress = ""
-    @Volatile private var percent = 0
 
-    /** Closed daily candles. */
+    /** Closed daily candles, reusing saved history. */
     private fun daily(symbol: String, days: Int): List<Candle> {
         val now = System.currentTimeMillis()
-        return market.range(symbol, "1d", now - days * Trend.DAY, now, days).filter { it.closeTime < now }
+        return WorkService.cache(this).candles(symbol, "1d", now - days * Trend.DAY, now) { a, b ->
+            market.range(symbol, "1d", a, b, 400)
+        }.filter { it.closeTime < now }
     }
 
     /** What the strategy sees right now, whether or not the bot is running. */
@@ -239,24 +244,25 @@ class MainActivity : Activity() {
 
     @Synchronized
     private fun trendBacktest() {
-        require(!testing) { "Backtest already running" }
-        testing = true
+        require(!WorkService.testing) { "Backtest already running" }
+        WorkService.testing = true
+        WorkService.begin(this)
         val symbols = settings.symbols
         val risk = settings.trendRisk
         val passKey = settings.passKey()
-        percent = 0
-        progress = "Starting"
+        WorkService.percent = 0
+        WorkService.progress = "Starting"
         thread {
             val result = JSONObject().put("at", System.currentTimeMillis())
             try {
                 // Every coin must load. A partial portfolio would be a different test.
                 val data = symbols.mapIndexed { n, sym ->
-                    progress = "Downloading $sym"
-                    percent = n * 90 / symbols.size
+                    WorkService.progress = "Downloading $sym"
+                    WorkService.percent = n * 90 / symbols.size
                     sym to daily(sym, 1500)
                 }.toMap() + (Trend.MARKET to daily(Trend.MARKET, 1500))
-                progress = "Testing the portfolio"
-                percent = 90
+                WorkService.progress = "Testing the portfolio"
+                WorkService.percent = 90
                 val report = TrendBacktest.portfolio(data, risk, traded = symbols.toSet())
                 require(report.days >= 700) { "Not enough price history to test" }
                 settings.store.put("passed.portfolio", if (report.passes) "${System.currentTimeMillis()}|$passKey" else null)
@@ -275,9 +281,10 @@ class MainActivity : Activity() {
                 settings.log("Backtest failed: ${e.message}")
             }
             settings.store.put("result.portfolio", result.toString())
-            percent = 100
-            progress = ""
-            testing = false
+            WorkService.percent = 100
+            WorkService.progress = ""
+            WorkService.testing = false
+            WorkService.end()
         }
     }
 
