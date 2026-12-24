@@ -13,6 +13,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.view.WindowManager
 import com.meridian.core.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -90,6 +91,9 @@ class MainActivity : Activity() {
             "snapshot" -> return snapshot()
             "history" -> return history()
             "market" -> return market()
+            "btStart" -> { backtests.start(a); keepScreenOn(true); return ok }
+            "btStop" -> { backtests.stop(); return ok }
+            "bt" -> return backtests.state().also { if (!it.optBoolean("running")) keepScreenOn(false) }
             "start" -> {
                 require(settings.store.get("key_${if (settings.live) "live" else "test"}") != null) { "Save your API key on the Bot tab first" }
                 send("START")
@@ -105,6 +109,12 @@ class MainActivity : Activity() {
             else -> error("Unknown request")
         }
         return ok
+    }
+
+    private val backtests by lazy { Backtests(settings) }
+    private fun keepScreenOn(on: Boolean) = runOnUiThread {
+        if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     private fun hash(password: String, salt: ByteArray): ByteArray =
@@ -141,7 +151,7 @@ class MainActivity : Activity() {
         val mode = if (settings.live) "live" else "test"
         return JSONObject().put("live", settings.live).put("running", settings.running)
             .put("status", if (settings.running) settings.store.get("status") ?: "Starting" else "The bot is stopped")
-            .put("risk", settings.store.get("risk7") ?: "0.5").put("lev", settings.store.get("lev7") ?: "1")
+            .put("risk", settings.store.get("risk7") ?: "0.5").put("lev", settings.store.get("leverage") ?: "10")
             .put("hasKey", settings.store.get("key_$mode") != null).put("log", settings.store.get("log") ?: "")
     }
 
@@ -202,12 +212,12 @@ class MainActivity : Activity() {
     private fun save(a: JSONObject) {
         requireStopped()
         val r = a.getString("risk").toDouble()
-        val l = a.getString("lev").toDouble()
-        Risk(riskPerTrade = r / 100, maxLeverage = l) // validates
+        val l = a.getString("lev").toInt()
+        Risk(riskPerTrade = r / 100, leverage = l) // validates
         val key = a.getString("key").trim()
         val secret = a.getString("secret").trim()
         if (key.isNotEmpty() || secret.isNotEmpty()) { require(key.isNotEmpty() && secret.isNotEmpty()) { "Enter both key and secret" }; settings.saveKeys(key, secret); client = null }
         settings.store.put("risk7", "$r")
-        settings.store.put("lev7", "$l")
+        settings.store.put("leverage", "$l")
     }
 }

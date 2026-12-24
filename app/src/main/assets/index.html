@@ -200,7 +200,7 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
   <main id="view" class="wrap"></main>
   <nav class="tabs" aria-label="Sections">
     <button type="button" data-tab="home"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10h18M16.5 14.5h.01"/><path d="M6 6l9-3 1.5 3"/></svg><span>Home</span></button>
-    <button type="button" data-tab="test"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V4M4 20h16M8 15l4-5 3 3 5-7"/></svg><span>Results</span></button>
+    <button type="button" data-tab="test"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V4M4 20h16M8 15l4-5 3 3 5-7"/></svg><span>Backtest</span></button>
     <button type="button" data-tab="history"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/></svg><span>History</span></button>
     <button type="button" data-tab="bot"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 14h.01M15 14h.01"/></svg><span>Bot</span></button>
   </nav>
@@ -292,13 +292,44 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
     }));
     return card("Short signals", [mkt.rows.length ? rows : empty("No tired top gainer in the last scan."), h("p", { class: "small muted", style: "margin:0" }, "Last scan " + when(mkt.at))]);
   }
+  var bt = null, btForm = { from: "2026-01-01", to: new Date().toISOString().slice(0, 10), balance: "10000", lev: null, halts: false }, busyBt = false;
+  function btField(key, label, type) {
+    var i = h("input", { id: "bt_" + key, type: type, value: btForm[key] != null ? btForm[key] : (bot ? bot.lev : "10") });
+    i.addEventListener("input", function () { btForm[key] = i.value; });
+    i.addEventListener("change", function () { btForm[key] = i.value; });
+    return h("div", { class: "stack tight" }, h("label", { for: "bt_" + key }, label), i);
+  }
+  function curve(points) {
+    if (points.length < 2) return null;
+    var lo = Math.min.apply(null, points), hi = Math.max.apply(null, points), span = hi - lo || 1, ns = "http://www.w3.org/2000/svg";
+    var svg = document.createElementNS(ns, "svg"), line = document.createElementNS(ns, "polyline");
+    svg.setAttribute("viewBox", "0 0 300 100"); svg.setAttribute("preserveAspectRatio", "none"); svg.style.width = "100%"; svg.style.height = "8rem";
+    line.setAttribute("points", points.map(function (p, n) { return (n * 300 / (points.length - 1)) + "," + (98 - (p - lo) / span * 96); }).join(" "));
+    line.setAttribute("fill", "none"); line.setAttribute("stroke", "var(--brand)"); line.setAttribute("stroke-width", "1.5");
+    svg.appendChild(line); return svg;
+  }
   function testView() {
-    var line = function (t) { return h("p", { class: "small muted", style: "margin:0" }, t); };
-    var period = function (name, ret, dd, funded) { return card(name, [h("div", { class: "figs" }, fig(ret, "Return", ret.charAt(0) === "+" ? "up" : "down"), fig(dd, "Worst drop"), fig(funded, "With 1% extra cost", funded.charAt(0) === "+" ? "up" : "down"))]); };
-    return [h("section", { class: "hero" }, h("div", {}, h("span", { class: "kicker" }, "Research result, not a promise"), h("h2", {}, "Not proven")),
-      line("The model made money in 2026 and failed in 2025. That is why this version runs on testnet only."),
-      line("Tested on 918 coins with 2 hour candles. Real funding fees were not included.")),
-      period("2025 (unseen)", "+9%", "45%", "-63%"), period("2026 to November (unseen)", "+157%", "20%", "+17%")];
+    var run = bt && bt.running;
+    var note = function (t) { return h("p", { class: "small muted", style: "margin:0" }, t); };
+    var out = [card("Backtest", [btField("from", "From", "date"), btField("to", "To", "date"), btField("balance", "Starting balance (USDT)", "number"), btField("lev", "Leverage (1 to 20)", "number"),
+      btn("Safety halts (3% day, 15% drawdown): " + (btForm.halts ? "on" : "off"), "btn", function () { btForm.halts = !btForm.halts; render(); }),
+      run ? btn("Stop backtest", "btn danger", function () { call("btStop").catch(fail); }) : btn("Run backtest", "btn primary", function () {
+        document.activeElement.blur();
+        call("btStart", { from: btForm.from, to: btForm.to, balance: btForm.balance, lev: btForm.lev || (bot ? bot.lev : "10"), halts: btForm.halts }).then(function () { msg = ""; pull(); }, fail);
+      }),
+      msg ? h("p", { class: "err" }, msg) : null,
+      note("2 minute candles for entries and exits, 2 hour signals. Long periods can take a long time, so keep the app open.")])];
+    if (!bt || !bt.status) return out;
+    var ret = (bt.equity / bt.start - 1) * 100;
+    out.push(h("section", { class: "hero" },
+      h("div", {}, h("span", { class: "kicker" }, bt.status), h("h2", {}, run ? "Balance now" : "Final balance")),
+      h("div", { class: "big" }, money(bt.equity), h("small", { class: tone(ret) }, signed(ret) + "% from " + money(bt.start))),
+      curve(bt.curve),
+      h("div", { class: "figs" }, fig(money(bt.wallet), "Closed balance"), fig(bt.open, "Open trades"), fig(money(bt.drawdown, 1) + "%", "Worst drop"),
+        fig(bt.trades, "Closed trades"), fig(bt.wins, "Wins"), fig(bt.liquidations, "Liquidations", bt.liquidations ? "down" : ""))));
+    if (bt.warning) out.push(card("Read this first", note(bt.warning)));
+    out.push(card("Trades, newest first", bt.events.length ? h("pre", { class: "log" }, bt.events.join("\n")) : empty("No trades yet.")));
+    return out;
   }
   function kv(l, v, cls) { return h("div", {}, h("span", {}, l), h("b", { class: cls }, v)); }
 
@@ -327,7 +358,7 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
     if (!bot) return [empty("Loading…")];
     var b = bot, out = msg ? [h("p", { class: "small", "aria-live": "polite" }, msg)] : [];
     out.push(card("Testnet: fake money", [h("p", { class: "small muted" }, "Version 7 shorts only and cannot trade real money. Its model has not passed testing.")]));
-    out.push(card("Settings", [field("key", "Demo Trading API key (blank keeps the saved one)", "password", ""), field("secret", "API secret", "password", ""), field("risk", "Position size (0.5 is tested and the most allowed)", "number", b.risk), field("lev", "Most total position value, times equity (1 to 2)", "number", b.lev),
+    out.push(card("Settings", [field("key", "Demo Trading API key (blank keeps the saved one)", "password", ""), field("secret", "API secret", "password", ""), field("risk", "Position size (0.5 is tested and the most allowed)", "number", b.risk), field("lev", "Leverage (1 to 20). At 10x a rise of about 9% liquidates", "number", b.lev),
       btn("Save settings", "btn primary", function () {
         call("save", { key: $("key").value, secret: $("secret").value, risk: $("risk").value, lev: $("lev").value }).then(function () { form = {}; msg = "Saved."; err = histErr = ""; snap = hist = mkt = null; lastMkt = 0; pull(); }, fail);
         window.scrollTo(0, 0);
@@ -355,6 +386,7 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
     call("bot").then(function (b) { bot = b; if (!(overlay && overlay !== "menu")) render(); }, fail);
     if (tab === "home" && !busy) { busy = true; call("snapshot").then(function (s) { busy = false; snap = s; err = ""; if (!overlay) render(); }, function (e) { busy = false; err = String(e); if (!overlay) render(); }); }
     if (tab === "home" && !busyMkt && Date.now() - lastMkt > 15000) { busyMkt = true; call("market").then(function (x) { busyMkt = false; lastMkt = Date.now(); mkt = x; if (!overlay) render(); }, function () { busyMkt = false; }); }
+    if (tab === "test" && !busyBt) { busyBt = true; call("bt").then(function (x) { busyBt = false; var changed = JSON.stringify(x) !== JSON.stringify(bt); bt = x; if (changed && !overlay) render(); }, function () { busyBt = false; }); }
     if (tab === "history" && Date.now() - lastHist > 30000) { lastHist = Date.now(); call("history").then(function (x) { hist = x; histErr = ""; render(); }, function (e) { histErr = String(e); render(); }); }
   }
   function show(app) { unlocked = app; $("login").hidden = app; $("app").hidden = !app; }
@@ -386,6 +418,7 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
   document.addEventListener("touchstart", function (e) { startY = window.scrollY <= 0 && !overlay ? e.touches[0].clientY : null; }, { passive: true });
   document.addEventListener("touchend", function (e) { if (startY != null && e.changedTouches[0].clientY - startY > 90) refresh(); startY = null; }, { passive: true });
   setInterval(pull, 5000);
+  setInterval(function () { if (tab === "test" && bt && bt.running) pull(); }, 1000);
   lock();
 })();
 </script>

@@ -32,7 +32,7 @@ class Fake : Exchange, Market {
     override fun equity() = equity
     override fun positions() = pos.values.toList()
     override fun filters(symbol: String) = Filters(BigDecimal("0.01"), BigDecimal("0.001"), 0.001, 5.0)
-    override fun prepare(symbol: String, leverage: Int) { check(leverage == 2) }
+    override fun prepare(symbol: String, leverage: Int) { check(leverage == 10) }
     override fun market(symbol: String, buy: Boolean, qty: String, reduceOnly: Boolean) {
         orders++
         val amount = (pos[symbol]?.amount ?: 0.0) + qty.toDouble() * if (buy) 1 else -1
@@ -57,11 +57,11 @@ val yes = Model("""{"features":["r24"],"base":0.05,"threshold":0.01,"trees":[]}"
 fun engine(x: Fake, m: Model = yes, s: Store = Mem()) = Engine(x, x, m, s, Config(), {})
 
 fun main() {
-    t("shorts the pumped coin only, 5% of equity, with stop and target") {
+    t("shorts the pumped coin only, 5% margin at 10x, stop inside liquidation") {
         val x = Fake(); engine(x).cycle()
         val p = x.pos.getValue("PUMPUSDT")
-        check(x.pos.size == 1 && p.amount == -5.0) { x.pos.toString() }
-        check(x.stops("PUMPUSDT").single().trigger == 120.0 && "PUMPUSDT" in x.targets)
+        check(x.pos.size == 1 && p.amount == -50.0) { x.pos.toString() }
+        check(x.stops("PUMPUSDT").single().trigger in 107.0..107.2 && "PUMPUSDT" in x.targets)
     }
     t("one scan per candle") { val x = Fake(); val e = engine(x); e.cycle(); x.pos.clear(); e.cycle(); e.cycle(); check(x.orders == 1) }
     t("late start does not chase") { val x = Fake().apply { time = T0 + 20 * 60_000 }; engine(x).cycle(); check(x.orders == 0) }
@@ -97,6 +97,31 @@ fun main() {
             n++
         }
         check(n == 300)
+    }
+    for ((name, high, low) in listOf(Triple("LIQUIDATED", 115.0, 99.0), Triple("stop", 108.0, 99.0), Triple("target", 101.0, 80.0))) {
+        t("backtest $name changes the balance") {
+            val x = Fake()
+            val h = object : History {
+                override fun universe() = x.universe()
+                override fun twoHour(symbol: String, start: Long, end: Long): List<Candle> {
+                    x.time = end + BAR
+                    return x.bars(symbol, ((end - start) / BAR + 1).toInt())
+                }
+                override fun oneMinute(symbol: String, start: Long, end: Long) =
+                    listOf(Candle(start, 100.0, 100.0, 100.0, 100.0, start + 59_999), Candle(start + 120_000, 100.0, high, low, 100.0, start + 179_999))
+                override fun funding(symbol: String, start: Long, end: Long) = emptyList<Pair<Long, Double>>()
+            }
+            // Candle 2h before the end of each load is pumped, so enter once at T0
+            val log = ArrayList<String>(); var last: Progress? = null
+            Backtest(h, yes, Risk(), 10_000.0, false, { false }, { _, l -> log.add(l) }, { last = it }).run(T0, T0 + BAR)
+            val p = last!!
+            check(log.size == 2 && name in log[1]) { log.toString() }
+            when (name) {
+                "LIQUIDATED" -> check(p.liquidations == 1 && kotlin.math.abs(p.equity - 9_497.5) < 0.01) { p.toString() }
+                "stop" -> check(p.equity in 9_600.0..9_640.0) { p.toString() }
+                else -> check(p.equity > 10_700) { p.toString() }
+            }
+        }
     }
     println("$passed tests passed")
 }

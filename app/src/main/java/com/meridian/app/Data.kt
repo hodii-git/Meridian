@@ -51,10 +51,10 @@ class Settings(private val context: Context) {
     var running: Boolean
         get() = store.get("running") == "true"
         set(v) = store.put("running", "$v")
-    val risk get() = Risk(riskPerTrade = (store.get("risk7")?.toDouble() ?: 0.5) / 100, maxLeverage = store.get("lev7")?.toDouble() ?: 1.0)
+    val risk get() = Risk(riskPerTrade = (store.get("risk7")?.toDouble() ?: 0.5) / 100, leverage = store.get("leverage")?.toInt() ?: 10)
     private val mode get() = if (live) "live" else "test"
     fun state() = PrefStore(context, "state7_$mode")
-    private val model by lazy { Model(context.assets.open("model.json").bufferedReader().use { it.readText() }) }
+    val model by lazy { Model(context.assets.open("model.json").bufferedReader().use { it.readText() }) }
 
     fun client() = Binance(Vault.load(store, "key_$mode"), Vault.load(store, "secret_$mode"), testnet = !live)
     fun saveKeys(key: String, secret: String) { Vault.save(store, "key_$mode", key); Vault.save(store, "secret_$mode", secret) }

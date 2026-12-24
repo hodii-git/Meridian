@@ -98,9 +98,9 @@ class Engine(
         if (symbol in book() || ex.positions().any { it.symbol == symbol }) return
         val notional = equity * cfg.risk.size
         val used = ex.positions().sumOf { abs(it.amount) * it.mark }
-        if (used + notional > equity * cfg.risk.maxLeverage) { log("$symbol: no room left, skipped"); return }
+        if (used + notional > equity * cfg.risk.maxExposure) { log("$symbol: no room left, skipped"); return }
         val f = ex.filters(symbol)
-        ex.prepare(symbol, LEVERAGE)
+        ex.prepare(symbol, cfg.risk.leverage)
         val price = ex.price(symbol)
         val qtyText = floorTo(notional / price, f.step)
         val qty = qtyText.toDouble()
@@ -121,7 +121,8 @@ class Engine(
         val qty = floorTo(abs(pos.amount), f.step)
         var stop = pos.entry * (1 + STOP)
         // Liquidation must stay well beyond the stop
-        ex.liquidation(symbol)?.let { if (it > pos.entry) stop = min(stop, pos.entry + (it - pos.entry) * 0.8) }
+        val liq = ex.liquidation(symbol)?.takeIf { it > pos.entry } ?: cfg.risk.liquidation(pos.entry)
+        stop = min(stop, pos.entry + (liq - pos.entry) * 0.8)
         val target = pos.entry * (1 - TARGET)
         if (pos.mark >= stop) { close(symbol, pos); log("$symbol: price is past the stop, closed"); return }
         if (pos.mark <= target) { close(symbol, pos); log("$symbol: target reached, closed"); return }
@@ -183,7 +184,6 @@ class Engine(
         const val TARGET = 0.15
         const val HOLD = 48 * 3_600_000L
         const val MAX_OPEN = 10
-        const val LEVERAGE = 2
         const val ENTRY_WINDOW = 15 * 60_000L
     }
 }

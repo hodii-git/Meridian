@@ -87,9 +87,21 @@ class Binance(private val key: String, private val secret: String, testnet: Bool
     private fun klines(symbol: String, interval: String, limit: Int, end: Long?): List<Candle> {
         val q = mutableListOf("symbol" to symbol, "interval" to interval, "limit" to "$limit")
         if (end != null) q += "endTime" to "$end"
-        return call("GET", "/fapi/v1/klines", q).arr().map { val a = it.arr()
-            Candle(a[0].num().toLong(), a[1].num(), a[2].num(), a[3].num(), a[4].num(), a[6].num().toLong(), a[7].num(), a[8].num(), a[10].num()) }
+        return call("GET", "/fapi/v1/klines", q).arr().map { candle(it.arr()) }
     }
+
+    /** Candles opening in [start, end], for backtests. */
+    fun range(symbol: String, interval: String, start: Long, end: Long, limit: Int): List<Candle> =
+        call("GET", "/fapi/v1/klines", listOf("symbol" to symbol, "interval" to interval, "startTime" to "$start",
+            "endTime" to "$end", "limit" to "$limit")).arr().map { candle(it.arr()) }
+
+    /** Funding time to rate. */
+    fun funding(symbol: String, start: Long, end: Long): List<Pair<Long, Double>> =
+        call("GET", "/fapi/v1/fundingRate", listOf("symbol" to symbol, "startTime" to "$start", "endTime" to "$end", "limit" to "1000"))
+            .arr().map { it.obj() }.map { it["fundingTime"].num().toLong() to it["fundingRate"].num() }
+
+    private fun candle(a: List<Any?>) = Candle(a[0].num().toLong(), a[1].num(), a[2].num(), a[3].num(), a[4].num(),
+        a[6].num().toLong(), a[7].num(), a[8].num(), a[10].num())
 
     override fun universe(): Map<String, Long> = call("GET", "/fapi/v1/exchangeInfo").obj()["symbols"].arr().map { it.obj() }
         .filter { it["contractType"] == "PERPETUAL" && it["quoteAsset"] == "USDT" && it["status"] == "TRADING" }
