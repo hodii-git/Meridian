@@ -13,6 +13,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.view.WindowManager
 import com.meridian.core.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -105,13 +106,15 @@ class MainActivity : Activity() {
                 settings.live = live
                 client = null
             }
+            "trend" -> return liveMarket()
+            "btSave" -> settings.store.put("bt", a.toString())
             "btStart" -> {
                 WorkService.begin(this)
                 try { backtests.start(a) } catch (e: Exception) { WorkService.end(); throw e }
-                return ok
+                keepScreenOn(true); return ok
             }
             "btStop" -> { backtests.stop(); return ok }
-            "bt" -> return backtests.state()
+            "bt" -> return backtests.state().also { if (!it.optBoolean("running")) keepScreenOn(false) }
             "reset" -> { requireStopped(); settings.engine(settings::log).resume() }
             "battery" -> runOnUiThread {
                 startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
@@ -122,6 +125,29 @@ class MainActivity : Activity() {
     }
 
     private val backtests by lazy { WorkService.backtests(this) }
+    private fun keepScreenOn(on: Boolean) = runOnUiThread {
+        if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    private val public = Binance("", "", testnet = false)
+
+    /** Prices of the chosen symbols, with what the strategy last decided for each. */
+    private fun liveMarket(): JSONObject {
+        val targets = (settings.state().get("targets") ?: "").split(";").filter { it.isNotEmpty() }
+            .associate { it.substringBefore(',') to it.substringAfter(',').toDouble() }
+        val rows = JSONArray()
+        for (symbol in settings.symbols) {
+            val row = JSONObject().put("symbol", symbol)
+            try {
+                val now = System.currentTimeMillis()
+                row.put("price", public.price(symbol)).put("weight", (targets[symbol] ?: 0.0) * settings.risk.scale * 100)
+                    .put("closes", (now / DAY + 1) * DAY)
+            } catch (e: Exception) { row.put("error", e.message ?: "No data") }
+            rows.put(row)
+        }
+        return JSONObject().put("rows", rows)
+    }
 
     private fun hash(password: String, salt: ByteArray): ByteArray =
         SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(PBEKeySpec(password.toCharArray(), salt, 120_000, 256)).encoded
@@ -156,6 +182,8 @@ class MainActivity : Activity() {
     private fun botState(): JSONObject {
         val mode = if (settings.live) "live" else "test"
         return JSONObject().put("live", settings.live).put("running", settings.running)
+            .put("bt", settings.store.get("bt")?.let { JSONObject(it) } ?: JSONObject.NULL).put("symbolText", settings.symbols.joinToString(","))
+            .put("risk", settings.store.get("size12") ?: "95").put("lev", settings.store.get("lev12") ?: "1")
             .put("status", if (settings.running) settings.store.get("status") ?: "Starting" else "The bot is stopped")
             .put("hasKey", settings.store.get("key_$mode") != null).put("log", settings.store.get("log") ?: "")
     }
@@ -216,8 +244,16 @@ class MainActivity : Activity() {
 
     private fun save(a: JSONObject) {
         requireStopped()
+        val size = a.getString("risk").toDouble()
+        val lev = a.getString("lev").toInt()
+        Risk(scale = size / 100, leverage = lev) // validates
+        val symbols = a.getString("symbols").trim()
+        require(symbols.isNotEmpty()) { "Enter at least one symbol" }
         val key = a.getString("key").trim()
         val secret = a.getString("secret").trim()
         if (key.isNotEmpty() || secret.isNotEmpty()) { require(key.isNotEmpty() && secret.isNotEmpty()) { "Enter both key and secret" }; settings.saveKeys(key, secret); client = null }
+        settings.store.put("size12", "$size")
+        settings.store.put("lev12", "$lev")
+        settings.store.put("symbols10", symbols)
     }
 }

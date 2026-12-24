@@ -53,7 +53,9 @@ class Settings(private val context: Context) {
     var running: Boolean
         get() = store.get("running") == "true"
         set(v) = store.put("running", "$v")
-    val risk get() = Risk()
+    val symbols get() = (store.get("symbols10") ?: "BTCUSDT,ETHUSDT,BNBUSDT,SOLUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,AVAXUSDT,LINKUSDT,LTCUSDT")
+        .split(",").map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct()
+    val risk get() = Risk(scale = (store.get("size12")?.toDouble() ?: 95.0) / 100, leverage = store.get("lev12")?.toInt() ?: 1)
     private val mode get() = if (live) "live" else "test"
     fun state() = PrefStore(context, "state9_$mode")
 

@@ -58,6 +58,7 @@ fun main() {
         val out = ArrayList<Progress>()
         Backtest(h, Risk(), 10_000.0, { false }, { out.add(it) }, { _, _ -> }).run(TODAY - 20, TODAY)
         check(out.isNotEmpty() && out.all { it.equity > 0 } && out.first().open > 0)
+        check(out.last().coins.isNotEmpty() && out.last().trades >= out.last().wins)
     }
     t("opens longs and shorts once a day, within 1x") {
         val x = Fake(); val e = engine(x); e.cycle()

@@ -254,7 +254,7 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
   function homeView() {
     var hr = new Date().getHours(), out = [h("div", { class: "hello" }, h("h1", {}, hr < 12 ? "Good morning" : hr < 17 ? "Good afternoon" : "Good evening"), h("p", { class: "muted small" }, bot ? bot.status : ""))];
     if (err) out.push(h("p", { class: "err" }, err));
-    if (!snap) { if (!err) out.push(empty("Loading your wallet…")); out.push(liveCard(), activityCard(6)); return out; }
+    if (!snap) { if (!err) out.push(empty("Loading your wallet…")); out.push(liveCard(), trendCard(), activityCard(6)); return out; }
     var s = snap, used = Math.min(100, s.drawdown / s.lossLimit * 100);
     out.push(h("section", { class: "hero" },
       h("div", { class: "row between" }, h("div", {}, h("span", { class: "kicker" }, "Futures wallet"), h("h2", {}, "Total equity")), h("span", { class: "pill " + (bot && bot.running ? "s-paid" : "s-none") }, bot && bot.running ? "Bot running" : "Bot stopped")),
@@ -269,7 +269,7 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
     var pos = h("ul", { class: "list" }, s.positions.map(function (p) {
       return h("li", {}, h("div", { class: "line" }, av(p.symbol), h("div", { class: "who" }, h("b", {}, p.symbol), h("span", {}, p.qty + " · " + money(p.notional) + " USDT")),
         h("div", { class: "rt" }, h("span", { class: "pill " + (p.side === "LONG" ? "s-paid" : "s-failed") }, p.side), h("div", { class: "amt " + tone(p.pnl) }, signed(p.pnl)))),
-        h("div", { class: "kv" }, kv("Entry", price(p.entry)), kv("Mark", price(p.mark)), kv("Liquidation", p.liq > 0 ? price(p.liq) : "—")),
+        h("div", { class: "kv" }, kv("Entry", price(p.entry)), kv("Mark", price(p.mark)), kv("Stop", p.stop == null ? "NONE" : price(p.stop), p.stop == null ? "down" : ""), kv("Liquidation", p.liq > 0 ? price(p.liq) : "—")),
         h("div", { class: "edit", style: "margin-left:0" }, btn("Close trade", "mini", function () { closeTrade(p); })));
     }));
     out.push(card("Open trades", s.positions.length ? pos : empty("No open trades."), h("span", { class: "small muted" }, s.positions.length + " open")));
@@ -277,7 +277,7 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
       return h("li", {}, h("div", { class: "line" }, av(a.asset), h("div", { class: "who" }, h("b", {}, a.asset), h("span", {}, "Available " + money(a.available, 4))),
         h("div", { class: "rt" }, h("div", { class: "amt" }, money(a.wallet, 4)), a.pnl ? h("span", { class: "small " + tone(a.pnl) }, signed(a.pnl)) : null)));
     }));
-    out.splice(out.length - 1, 0, liveCard());
+    out.splice(out.length - 1, 0, liveCard(), trendCard());
     out.push(card("Assets", s.assets.length ? assets : empty("This wallet is empty.")), activityCard(6));
     return out;
   }
@@ -286,19 +286,23 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
     return card("What the bot did", lines.length ? h("pre", { class: "log" }, lines.join("\n")) : empty("Nothing yet."));
   }
   function liveCard() {
-    if (!mkt || !mkt.at) return card("Target portfolio", empty("Worked out when the bot first runs, then daily just after 00:00 UTC. It takes a few minutes."));
-    var rows = h("ul", { class: "list" }, mkt.rows.map(function (r) {
-      return h("li", {}, h("div", { class: "line" }, av(r.symbol), h("div", { class: "who" }, h("b", {}, r.symbol), h("span", {}, r.weight > 0 ? "Long" : "Short")), h("div", { class: "amt " + tone(r.weight) }, signed(r.weight) + "%")));
-    }));
-    return card("Target portfolio", [rows, h("p", { class: "small muted", style: "margin:0" }, "Share of equity. Worked out " + when(mkt.at))]);
+    if (!mkt || !mkt.at) return card("Short signals", empty("Worked out when the bot first runs, then daily just after 00:00 UTC."));
+    var row = function (r) { return h("li", {}, h("div", { class: "line" }, av(r.symbol), h("div", { class: "who" }, h("b", {}, r.symbol), h("span", {}, r.weight > 0 ? "Long" : "Short")), h("div", { class: "amt " + tone(r.weight) }, signed(r.weight) + "%"))); };
+    var list = function (title, rows) { return card(title, [rows.length ? h("ul", { class: "list" }, rows.map(row)) : empty("None."), h("p", { class: "small muted", style: "margin:0" }, "Share of equity. Worked out " + when(mkt.at))]); };
+    return [list("Short signals", mkt.rows.filter(function (r) { return r.weight < 0; })), list("Target portfolio", mkt.rows)];
   }
-  function kv(l, v, cls) { return h("div", {}, h("span", {}, l), h("b", { class: cls }, v)); }
-
-  /* ---------- backtest ---------- */
-  var bt = null, busyBt = false, btForm = { from: "2026-01-01", to: "", balance: "10000" };
+  var bt = null, btForm = { from: "2026-01-01", to: "", balance: "10000", lev: null, halts: false }, busyBt = false;
+  function today() { return new Date().toISOString().slice(0, 10); }
+  var btLoaded = false;
+  function btSettings() {
+    return card("Backtest settings", [btField("from", "From", "date"), btField("to", "To (blank means today)", "date"), btField("balance", "Starting balance (USDT)", "number"), btField("lev", "Backtest leverage (1 to 20)", "number"),
+      btn("Safety halt (30% drawdown): " + (btForm.halts ? "on" : "off"), "btn", function () { btForm.halts = !btForm.halts; render(); }),
+      btn("Save backtest settings", "btn primary", function () { call("btSave", btForm).then(function () { msg = "Saved."; render(); window.scrollTo(0, 0); }, fail); })]);
+  }
   function btField(key, label, type) {
-    var i = h("input", { id: "bt_" + key, type: type, value: btForm[key] });
-    ["input", "change"].forEach(function (e) { i.addEventListener(e, function () { btForm[key] = i.value; }); });
+    var i = h("input", { id: "bt_" + key, type: type, value: btForm[key] != null ? btForm[key] : (bot ? bot.lev : "1") });
+    i.addEventListener("input", function () { btForm[key] = i.value; });
+    i.addEventListener("change", function () { btForm[key] = i.value; });
     return h("div", { class: "stack tight" }, h("label", { for: "bt_" + key }, label), i);
   }
   function curve(points) {
@@ -310,21 +314,50 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
     line.setAttribute("fill", "none"); line.setAttribute("stroke", "var(--brand)"); line.setAttribute("stroke-width", "1.5");
     svg.appendChild(line); return svg;
   }
-  function testView() {
-    var run = bt && bt.running, note = function (t) { return h("p", { class: "small muted", style: "margin:0" }, t); };
-    var out = [card("Backtest", [btField("from", "From", "date"), btField("to", "To (blank means latest)", "date"), btField("balance", "Starting balance (USDT)", "number"),
-      run ? btn("Stop backtest", "btn danger", function () { call("btStop").catch(fail); }) : btn("Run backtest", "btn primary", function () { document.activeElement.blur(); call("btStart", btForm).then(function () { msg = ""; pull(); }, fail); }),
-      run ? h("div", { class: "bar" }, h("i", { style: "width:" + bt.percent + "%" })) : null,
-      run ? h("span", { class: "small" }, bt.percent + "% · " + bt.step) : null,
-      msg ? h("p", { class: "err" }, msg) : null,
-      note("Same strategy, size and 30% halt as the bot, with 0.1% cost and funding. Coins Binance has delisted are missing and liquidations are not simulated. The first run can take a long time.")])];
-    if (!bt || !bt.status) return out;
-    var ret = (bt.equity / bt.start - 1) * 100;
-    out.push(h("section", { class: "hero" }, h("div", {}, h("span", { class: "kicker" }, bt.status), h("h2", {}, run ? "Balance now" : "Final balance")),
-      h("div", { class: "big" }, money(bt.equity), h("small", { class: tone(ret) }, signed(ret) + "% from " + money(bt.start))),
-      curve(bt.curve), h("div", { class: "figs" }, fig(money(bt.drawdown, 1) + "%", "Worst drop"), fig(bt.open, "Positions"))));
-    return out;
+  function trendCard() {
+    if (!trend) return card("Live market", empty("Loading prices…"));
+    return card("Live market", [h("ul", { class: "list" }, trend.rows.map(function (r) {
+      if (r.error) return h("li", {}, h("b", {}, r.symbol), h("p", { class: "err" }, r.error));
+      return h("li", {}, h("div", { class: "line" }, av(r.symbol), h("div", { class: "who" }, h("b", {}, r.symbol), h("span", {}, r.weight > 0 ? "Long " + signed(r.weight) + "%" : r.weight < 0 ? "Short " + signed(r.weight) + "%" : "No position")), h("div", { class: "rt" }, h("div", { class: "amt" }, price(r.price)))),
+        h("p", { class: "small muted", style: "margin:0" }, "Daily close " + when(r.closes)));
+    }))], h("span", { class: "pill s-paid" }, "Live"));
   }
+  function testView() {
+    var run = bt && bt.running;
+    var note = function (t) { return h("p", { class: "small muted", style: "margin:0" }, t); };
+    var out = [card("Backtest", [note(btForm.from + " to " + (btForm.to || "today") + " · " + btForm.balance + " USDT · " + (btForm.lev || (bot ? bot.lev : "1")) + "x · halts " + (btForm.halts ? "on" : "off") + ". Change these under Backtest settings on the Bot tab."),
+      run ? btn("Stop backtest", "btn danger", function () { call("btStop").catch(fail); }) : btn("Run backtest", "btn primary", function () {
+        document.activeElement.blur();
+        call("btStart", { from: btForm.from, to: btForm.to || today(), balance: btForm.balance, lev: btForm.lev || (bot ? bot.lev : "1"), halts: btForm.halts }).then(function () { msg = ""; pull(); }, fail);
+      }),
+      run ? h("div", { class: "bar", role: "progressbar", "aria-valuenow": bt.percent, "aria-valuemin": 0, "aria-valuemax": 100 }, h("i", { style: "width:" + bt.percent + "%" })) : null,
+      run ? h("span", { class: "small", "aria-live": "polite" }, bt.percent + "% · " + bt.step) : null,
+      msg ? h("p", { class: "err" }, msg) : null,
+      note("Daily rebalance with the same strategy as the bot. Long periods can take a long time, so it keeps running if you close the app. Downloaded prices are saved for next time.")])];
+    if (!bt || !bt.status) return out.concat(research());
+    var ret = (bt.equity / bt.start - 1) * 100;
+    out.push(h("section", { class: "hero" },
+      h("div", {}, h("span", { class: "kicker" }, bt.status), h("h2", {}, run ? "Balance now" : "Final balance")),
+      h("div", { class: "big" }, money(bt.equity), h("small", { class: tone(ret) }, signed(ret) + "% from " + money(bt.start))),
+      curve(bt.curve),
+      h("div", { class: "figs" }, fig(money(bt.wallet), "Closed balance"), fig(bt.open, "Open trades"), fig(money(bt.drawdown, 1) + "%", "Worst drop"),
+        fig(bt.trades, "Closed trades"), fig(bt.wins, "Wins"), fig(bt.liquidations, "Liquidations", bt.liquidations ? "down" : ""))));
+    if (bt.coins.length) out.push(h("h2", {}, "By coin"), h("div", { class: "stack" }, bt.coins.map(function (c) {
+      return h("section", { class: "card" }, h("div", { class: "row" }, av(c.symbol), h("div", { class: "who" }, h("b", {}, c.symbol), h("span", {}, c.trades + " closed trades · " + c.wins + " won")), h("div", { class: "amt " + tone(c.pnl) }, signed(c.pnl) + "%")));
+    })));
+    if (bt.warning) out.push(card("Read this first", note(bt.warning)));
+    out.push(card("Trades, newest first", bt.events.length ? h("pre", { class: "log" }, bt.events.join("\n")) : empty("No trades yet.")));
+    return out.concat(research());
+  }
+  function research() {
+    var line = function (t) { return h("p", { class: "small muted", style: "margin:0" }, t); };
+    var period = function (name, ret, dd, funded) { return card(name, [h("div", { class: "figs" }, fig(ret, "Return", ret.charAt(0) === "+" ? "up" : "down"), fig(dd, "Worst drop"), fig(funded, "With 0.3% cost", funded.charAt(0) === "+" ? "up" : "down"))]); };
+    return [h("section", { class: "hero" }, h("div", {}, h("span", { class: "kicker" }, "Research result, not a promise"), h("h2", {}, "Not proven")),
+      line("The blend was picked from 144 variants on 2021-2025. May to August 2026 all lost."),
+      line("Research script figures at full size, without the 30% halt or liquidations.")),
+      period("2025 (used to pick it)", "+110%", "14%", "+89%"), period("2026 to October (unseen)", "+25%", "18%", "+16%")];
+  }
+  function kv(l, v, cls) { return h("div", {}, h("span", {}, l), h("b", { class: cls }, v)); }
 
   /* ---------- history ---------- */
   function historyView() {
@@ -354,20 +387,20 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
       h("p", { class: "small muted" }, b.live ? "Orders spend real funds." : "This strategy has only been set up for testnet. Practise here first."),
       btn(b.live ? "Switch to testnet" : "Switch to live", "btn", function () {
         if (b.running) { msg = "Stop the bot first."; render(); window.scrollTo(0, 0); return; }
-        if (!b.live) return ask({ title: "Trade real money?", body: "This strategy longs and shorts many coins with no per-coin stops. May to August 2026 all lost in testing. You can lose this money.", word: "LIVE", yes: "Go live", danger: true, onyes: function (w) { call("mode", { live: true, confirm: w }).then(switched, fail); } });
+        if (!b.live) return ask({ title: "Trade real money?", body: "This strategy has no per-coin stops. May to August 2026 all lost in testing. You can lose this money.", word: "LIVE", yes: "Go live", danger: true, onyes: function (w) { call("mode", { live: true, confirm: w }).then(switched, fail); } });
         call("mode", { live: false }).then(switched, fail);
       })]));
-    out.push(card("Settings", [field("key", (b.live ? "Real Binance" : "Demo Trading") + " API key (blank keeps the saved one)", "password", ""), field("secret", "API secret", "password", ""),
+    out.push(card("Settings", [field("key", (b.live ? "Real Binance" : "Demo Trading") + " API key (blank keeps the saved one)", "password", ""), field("secret", "API secret", "password", ""), field("symbols", "Symbols for the Live market card, comma separated", "text", b.symbolText), field("risk", "Position size, % of the strategy (95 is the most)", "number", b.risk), field("lev", "Leverage (1 is tested). At 10x a 9% move against a position liquidates it", "number", b.lev),
       btn("Save settings", "btn primary", function () {
-        call("save", { key: $("key").value, secret: $("secret").value }).then(function () { form = {}; msg = "Saved."; err = histErr = ""; snap = hist = mkt = null; lastMkt = 0; pull(); }, fail);
+        call("save", { key: $("key").value, secret: $("secret").value, symbols: $("symbols").value, risk: $("risk").value, lev: $("lev").value }).then(function () { form = {}; msg = "Saved."; err = histErr = ""; snap = hist = mkt = trend = null; lastMkt = lastTrend = 0; pull(); }, fail);
         window.scrollTo(0, 0);
       }), h("p", { class: "small muted" }, b.hasKey ? "An API key is saved." : "No API key saved.")]));
+    out.push(btSettings());
     out.push(card("Controls", h("div", { class: "row wrapRow" }, btn("Reset after a halt", "btn", function () { call("reset").then(function () { msg = "Halt cleared."; pull(); }, fail); }), btn("Allow background running", "btn", function () { call("battery").catch(fail); }))));
     out.push(card("Activity", h("pre", { class: "log" }, b.log || "Nothing yet.")));
     return out;
   }
-
-  function switched() { err = histErr = ""; snap = hist = mkt = null; lastMkt = 0; form = {}; msg = "Mode changed."; pull(); }
+  function switched() { err = histErr = ""; snap = hist = null; form = {}; msg = "Mode changed."; pull(); }
 
   /* ---------- shell ---------- */
   function render() {
@@ -380,18 +413,19 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
     $("sandbox").hidden = !bot; $("sandbox").textContent = bot && bot.live ? "LIVE · real money" : "Testnet · no real money";
     document.querySelectorAll(".tabs button").forEach(function (x) { x.className = x.dataset.tab === tab ? "on" : ""; });
   }
-  var busy = false, lastHist = 0, lastMkt = 0, busyMkt = false;
+  var trend = null, lastTrend = 0, busyTrend = false, busy = false, lastHist = 0, lastMkt = 0, busyMkt = false;
   function pull() {
     if (!unlocked || document.hidden) return;
-    call("bot").then(function (b) { bot = b; if (!(overlay && overlay !== "menu")) render(); }, fail);
+    call("bot").then(function (b) { bot = b; if (!btLoaded) { btLoaded = true; if (b.bt) btForm = b.bt; } if (!(overlay && overlay !== "menu")) render(); }, fail);
     if (tab === "home" && !busy) { busy = true; call("snapshot").then(function (s) { busy = false; snap = s; err = ""; if (!overlay) render(); }, function (e) { busy = false; err = String(e); if (!overlay) render(); }); }
     if (tab === "home" && !busyMkt && Date.now() - lastMkt > 15000) { busyMkt = true; call("market").then(function (x) { busyMkt = false; lastMkt = Date.now(); mkt = x; if (!overlay) render(); }, function () { busyMkt = false; }); }
+    if (tab === "home" && !busyTrend && Date.now() - lastTrend > 60000) { busyTrend = true; call("trend").then(function (x) { busyTrend = false; lastTrend = Date.now(); trend = x; if (!overlay) render(); }, function () { busyTrend = false; }); }
     if (tab === "test" && !busyBt) { busyBt = true; call("bt").then(function (x) { busyBt = false; var changed = JSON.stringify(x) !== JSON.stringify(bt); bt = x; if (changed && !overlay) render(); }, function () { busyBt = false; }); }
     if (tab === "history" && Date.now() - lastHist > 30000) { lastHist = Date.now(); call("history").then(function (x) { hist = x; histErr = ""; render(); }, function (e) { histErr = String(e); render(); }); }
   }
   function show(app) { unlocked = app; $("login").hidden = app; $("app").hidden = !app; }
   function lock() {
-    show(false); overlay = null; paintMenu(); mkt = snap = hist = null; lastHist = lastMkt = 0; form = {}; $("view").textContent = ""; $("pw").value = $("pw2").value = "";
+    show(false); overlay = null; paintMenu(); trend = mkt = snap = hist = null; lastTrend = lastHist = lastMkt = 0; form = {}; $("view").textContent = ""; $("pw").value = $("pw2").value = "";
     call("lockState").then(function (s) { isSetup = !s.hasPassword; $("pw2").hidden = !isSetup; $("pwLab").textContent = isSetup ? "Create a password (6+ characters)" : "Password"; $("loginBtn").textContent = isSetup ? "Create password" : "Log in"; if (s.unlocked) { show(true); render(); pull(); } });
   }
   window.__lock = lock;
@@ -410,7 +444,7 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
   document.querySelectorAll(".tabs button").forEach(function (b) { b.addEventListener("click", function () { tab = b.dataset.tab; msg = ""; overlay = null; if (tab === "history") lastHist = 0; render(); pull(); window.scrollTo(0, 0); }); });
   function refresh() {
     if (!unlocked || !$("refreshing").hidden) return;
-    $("refreshing").hidden = false; lastHist = lastMkt = 0; msg = ""; pull();
+    $("refreshing").hidden = false; lastTrend = lastHist = lastMkt = 0; msg = ""; pull();
     setTimeout(function () { $("refreshing").hidden = true; }, 1200);
   }
   $("refreshBtn").addEventListener("click", refresh);
@@ -418,6 +452,7 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
   document.addEventListener("touchstart", function (e) { startY = window.scrollY <= 0 && !overlay ? e.touches[0].clientY : null; }, { passive: true });
   document.addEventListener("touchend", function (e) { if (startY != null && e.changedTouches[0].clientY - startY > 90) refresh(); startY = null; }, { passive: true });
   setInterval(pull, 5000);
+  setInterval(function () { if (tab === "test" && bt && bt.running) pull(); }, 1000);
   lock();
 })();
 </script>
