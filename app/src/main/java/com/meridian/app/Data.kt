@@ -53,6 +53,13 @@ class Settings(private val context: Context) {
     var running: Boolean
         get() = store.get("running") == "true"
         set(v) = store.put("running", "$v")
+    val symbols get() = (store.get("symbols10") ?: DEFAULT_SYMBOLS.joinToString(",")).split(",").map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct()
+    val trendRisk get() = TrendRisk(riskPerTrade = risk.riskPerTrade)
+    fun passKey() = "v6/${trendRisk.riskPerTrade}/${trendRisk.maxLeverage}/${symbols.sorted().joinToString("+")}"
+    fun passed(): Boolean {
+        val (at, key) = store.get("passed.portfolio")?.split("|") ?: return false
+        return key == passKey() && System.currentTimeMillis() - at.toLong() < 7 * 86_400_000L
+    }
     val risk get() = Risk(riskPerTrade = (store.get("risk7")?.toDouble() ?: 0.5) / 100, leverage = store.get("leverage")?.toInt() ?: 10)
     private val mode get() = if (live) "live" else "test"
     fun state() = PrefStore(context, "state7_$mode")
