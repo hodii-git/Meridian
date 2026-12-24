@@ -13,7 +13,6 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.view.WindowManager
 import com.meridian.core.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -91,9 +90,6 @@ class MainActivity : Activity() {
             "snapshot" -> return snapshot()
             "history" -> return history()
             "market" -> return market()
-            "btStart" -> { backtests.start(a); keepScreenOn(true); return ok }
-            "btStop" -> { backtests.stop(); return ok }
-            "bt" -> return backtests.state().also { if (!it.optBoolean("running")) keepScreenOn(false) }
             "start" -> {
                 require(settings.store.get("key_${if (settings.live) "live" else "test"}") != null) { "Save your API key on the Bot tab first" }
                 send("START")
@@ -102,13 +98,6 @@ class MainActivity : Activity() {
             "kill" -> send("KILL")
             "close" -> settings.engine(settings::log).closeSymbol(a.getString("symbol"))
             "save" -> save(a)
-            "mode" -> {
-                requireStopped()
-                val live = a.getBoolean("live")
-                if (live) require(a.optString("confirm") == "LIVE") { "Type LIVE to confirm" }
-                settings.live = live
-                client = null
-            }
             "reset" -> { requireStopped(); settings.engine(settings::log).resume() }
             "battery" -> runOnUiThread {
                 startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
@@ -116,12 +105,6 @@ class MainActivity : Activity() {
             else -> error("Unknown request")
         }
         return ok
-    }
-
-    private val backtests by lazy { Backtests(settings) }
-    private fun keepScreenOn(on: Boolean) = runOnUiThread {
-        if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     private fun hash(password: String, salt: ByteArray): ByteArray =
@@ -158,7 +141,6 @@ class MainActivity : Activity() {
         val mode = if (settings.live) "live" else "test"
         return JSONObject().put("live", settings.live).put("running", settings.running)
             .put("status", if (settings.running) settings.store.get("status") ?: "Starting" else "The bot is stopped")
-            .put("risk", settings.store.get("risk7") ?: "0.5").put("lev", settings.store.get("leverage") ?: "10")
             .put("hasKey", settings.store.get("key_$mode") != null).put("log", settings.store.get("log") ?: "")
     }
 
@@ -187,18 +169,18 @@ class MainActivity : Activity() {
         val dayStart = state.get("dayStart")?.toDouble()?.takeIf { state.get("day") == (api.now() / 86_400_000).toString() }
         return JSONObject().put("equity", equity).put("available", account["availableBalance"].num())
             .put("unrealized", account["totalUnrealizedProfit"].num()).put("assets", assets).put("positions", positions)
+            .put("drawdown", state.get("peak")?.toDouble()?.takeIf { it > 0 }?.let { maxOf(0.0, (1 - equity / it) * 100) } ?: 0.0)
             .put("today", if (dayStart == null || dayStart <= 0) JSONObject.NULL else (equity / dayStart - 1) * 100)
-            .put("lossLimit", settings.risk.dailyLossLimit * 100).put("at", System.currentTimeMillis())
+            .put("lossLimit", settings.risk.maxDrawdown * 100).put("at", System.currentTimeMillis())
     }
 
     /** The result of the bot's latest scan. */
     private fun market(): JSONObject {
         val state = settings.state()
         val rows = JSONArray()
-        (state.get("signals") ?: "").split(";").filter { it.isNotEmpty() }.forEach {
-            val p = it.split(",")
-            rows.put(JSONObject().put("symbol", p[0]).put("change", p[1].toDouble() * 100).put("rank", p[3].toInt()))
-        }
+        (state.get("targets") ?: "").split(";").filter { it.isNotEmpty() }
+            .map { it.substringBefore(',') to it.substringAfter(',').toDouble() }.sortedByDescending { it.second }
+            .forEach { rows.put(JSONObject().put("symbol", it.first).put("weight", it.second * settings.risk.scale * 100)) }
         return JSONObject().put("rows", rows).put("at", state.get("signalsAt")?.toLong() ?: 0L)
     }
 
@@ -218,13 +200,8 @@ class MainActivity : Activity() {
 
     private fun save(a: JSONObject) {
         requireStopped()
-        val r = a.getString("risk").toDouble()
-        val l = a.getString("lev").toInt()
-        Risk(riskPerTrade = r / 100, leverage = l) // validates
         val key = a.getString("key").trim()
         val secret = a.getString("secret").trim()
         if (key.isNotEmpty() || secret.isNotEmpty()) { require(key.isNotEmpty() && secret.isNotEmpty()) { "Enter both key and secret" }; settings.saveKeys(key, secret); client = null }
-        settings.store.put("risk7", "$r")
-        settings.store.put("leverage", "$l")
     }
 }

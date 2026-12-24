@@ -46,21 +46,18 @@ object Vault {
 
 class Settings(private val context: Context) {
     val store = PrefStore(context, "settings")
-    /** A new key, so a switch left on by an old version never starts real trading by itself. */
-    var live: Boolean
-        get() = store.get("live8") == "true"
-        set(v) = store.put("live8", "$v")
+    /** This branch trades testnet only, until the strategy has been run there. */
+    val live = false
     var running: Boolean
         get() = store.get("running") == "true"
         set(v) = store.put("running", "$v")
-    val risk get() = Risk(riskPerTrade = (store.get("risk7")?.toDouble() ?: 0.5) / 100, leverage = store.get("leverage")?.toInt() ?: 10)
+    val risk get() = Risk()
     private val mode get() = if (live) "live" else "test"
-    fun state() = PrefStore(context, "state7_$mode")
-    val model by lazy { Model(context.assets.open("model.json").bufferedReader().use { it.readText() }) }
+    fun state() = PrefStore(context, "state9_$mode")
 
     fun client() = Binance(Vault.load(store, "key_$mode"), Vault.load(store, "secret_$mode"), testnet = !live)
     fun saveKeys(key: String, secret: String) { Vault.save(store, "key_$mode", key); Vault.save(store, "secret_$mode", secret) }
-    fun engine(log: (String) -> Unit) = Engine(client(), Binance("", "", testnet = false), model, state(), Config(risk), log)
+    fun engine(log: (String) -> Unit) = Engine(client(), Binance("", "", testnet = false), state(), Config(risk), log)
 
     @Synchronized
     fun log(line: String) {

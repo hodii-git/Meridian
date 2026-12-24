@@ -9,8 +9,8 @@ android {
         applicationId = "com.meridian.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "8.1"
+        versionCode = 10
+        versionName = "9.0-testnet"
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
