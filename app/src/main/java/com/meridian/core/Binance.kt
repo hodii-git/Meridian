@@ -103,24 +103,18 @@ class Binance(private val key: String, private val secret: String, testnet: Bool
     private fun candle(a: List<Any?>) = Candle(a[0].num().toLong(), a[1].num(), a[2].num(), a[3].num(), a[4].num(),
         a[6].num().toLong(), a[7].num(), a[8].num(), a[10].num())
 
-    override fun universe(): Map<String, Long> = call("GET", "/fapi/v1/exchangeInfo").obj()["symbols"].arr().map { it.obj() }
+    override fun universe(): Set<String> = call("GET", "/fapi/v1/exchangeInfo").obj()["symbols"].arr().map { it.obj() }
         .filter { it["contractType"] == "PERPETUAL" && it["quoteAsset"] == "USDT" && it["status"] == "TRADING" }
-        .associate { (it["symbol"] as String) to it["onboardDate"].num().toLong() }
+        .map { it["symbol"] as String }.toSet()
 
-    /** Closed 2 hour candles only, paged when more than one request is needed. */
-    override fun bars(symbol: String, count: Int): List<Candle> {
-        val all = ArrayList<Candle>()
-        var end: Long? = null
-        while (all.size < count + 1) {
-            val limit = minOf(count + 1 - all.size, 1500)
-            val page = klines(symbol, "2h", limit, end)
-            all.addAll(0, page)
-            if (page.size < limit) break
-            end = page.first().openTime - 1
-        }
+    override fun days(symbol: String, count: Int): Map<Long, DayBar> {
         val t = now()
-        return all.filter { it.closeTime < t }.takeLast(count)
+        return klines(symbol, "1d", count + 1, null).filter { it.closeTime < t }
+            .associate { it.openTime / DAY to DayBar(it.close, it.quoteVolume) }
     }
+
+    override fun dailyFunding(symbol: String, fromDay: Long): Map<Long, Double> =
+        funding(symbol, fromDay * DAY, now()).groupBy { it.first / DAY }.mapValues { d -> d.value.sumOf { it.second } }
 
     override fun price(symbol: String) = call("GET", "/fapi/v1/ticker/price", listOf("symbol" to symbol)).obj()["price"].num()
 

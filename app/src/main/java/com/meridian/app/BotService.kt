@@ -24,7 +24,7 @@ class BotService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         foreground("Starting")
         when (intent?.action) {
-            "STOP" -> { shutdown("Stopped. Stops stay on Binance, positions stay open."); return START_NOT_STICKY }
+            "STOP" -> { shutdown("Stopped. Positions stay open with no stops."); return START_NOT_STICKY }
             "KILL" -> {
                 settings.state().put("halted", "Kill switch")
                 job?.cancel(false)

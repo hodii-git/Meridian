@@ -28,22 +28,19 @@ private class BinanceHistory(private val cache: CandleCache, private val cancell
         }
     }
 
-    private fun pages(symbol: String, interval: String, start: Long, end: Long, limit: Int, wait: Long): List<Candle> {
-        val all = ArrayList<Candle>()
-        var from = start
-        while (from <= end) {
-            val page = paced(wait) { api.range(symbol, interval, from, end, limit) }
-            all.addAll(page)
-            if (page.size < limit) break
-            from = page.last().openTime + 1
-        }
-        return all
-    }
-
     override fun universe() = paced(100) { api.universe() }
-    override fun twoHour(symbol: String, start: Long, end: Long) = cache.candles(symbol, "2h", start, end) { a, b -> pages(symbol, "2h", a, b, 499, 60) }
-    override fun oneMinute(symbol: String, start: Long, end: Long) = cache.candles(symbol, "1m", start, end) { a, b -> pages(symbol, "1m", a, b, 1500, 300) }
-    override fun funding(symbol: String, start: Long, end: Long) = cache.funding(symbol, start, end) { a, b -> paced(650) { api.funding(symbol, a, b) } }
+    override fun daily(symbol: String, start: Long, end: Long) = cache.candles(symbol, "1d", start, end) { a, b -> paced(150) { api.range(symbol, "1d", a, b, 500) } }
+    override fun funding(symbol: String, start: Long, end: Long) = cache.funding(symbol, start, end) { a, b ->
+        val all = ArrayList<Pair<Long, Double>>()
+        var from = a
+        while (true) {
+            val page = paced(650) { api.funding(symbol, from, b) }
+            all.addAll(page)
+            if (page.size < 1000) break
+            from = page.last().first + 1
+        }
+        all
+    }
 }
 
 /** Runs one backtest in the background and keeps what the screen shows. */
@@ -51,13 +48,11 @@ class Backtests(private val settings: Settings, private val cache: CandleCache, 
     @Volatile private var cancel = false
     @Volatile private var running = false
     private var status = ""
-    private var warning = ""
     private var percent = 0
     private var step = ""
     private var startBalance = 0.0
     private var last: Progress? = null
     private val curve = ArrayList<Double>()
-    private val events = ArrayDeque<String>()
 
     private fun utc(pattern: String) = SimpleDateFormat(pattern, Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC"); isLenient = false }
 
@@ -67,34 +62,29 @@ class Backtests(private val settings: Settings, private val cache: CandleCache, 
     fun start(a: JSONObject) {
         require(!running) { "A backtest is already running" }
         val day = utc("yyyy-MM-dd")
-        val from = day.parse(a.getString("from"))!!.time
-        val to = minOf(day.parse(a.getString("to"))!!.time + 86_400_000, System.currentTimeMillis() / BAR * BAR)
-        require(from >= day.parse("2020-03-01")!!.time) { "Start on or after 1 March 2020" }
-        require(from < to) { "The From date must be before the To date" }
+        val from = day.parse(a.getString("from"))!!.time / DAY
+        val typed = a.optString("to")
+        // Day d needs the open of d+2
+        val newest = System.currentTimeMillis() / DAY - 2
+        val to = if (typed.isEmpty()) newest else minOf(day.parse(typed)!!.time / DAY, newest)
+        require(from >= day.parse("2020-03-01")!!.time / DAY) { "Start on or after 1 March 2020" }
+        require(from <= to) { "The From date must be before the To date" }
         val balance = a.getString("balance").toDouble()
         require(balance >= 100) { "Start with at least 100 USDT" }
-        val risk = settings.risk.copy(leverage = a.getString("lev").toInt())
-        val halts = a.getBoolean("halts")
-        warning = (if (from < day.parse("2026-01-01")!!.time) "The model was trained on data before 2026, so results for those dates are inflated and do not show what it would have done. " else "") +
-            "Coins Binance has delisted are missing. Liquidation price is approximate."
-        startBalance = balance; status = "Loading market data"; last = null; percent = 0; step = "Getting the coin list"; curve.clear(); events.clear()
+        startBalance = balance; status = "Loading market data"; last = null; percent = 0; step = "Getting the coin list"; curve.clear()
         cancel = false; running = true
         Thread {
             try {
-                val stamp = utc("dd MMM yy HH:mm")
-                Backtest(BinanceHistory(cache) { cancel }, settings.model, risk, balance, halts, { cancel },
-                    { t, line -> add("${stamp.format(Date(t))}  $line") },
+                Backtest(BinanceHistory(cache) { cancel }, settings.risk, balance, { cancel },
                     { p -> update(p, "Running: ${day.format(Date(p.time))}") }, ::loading).run(from, to)
-                finish(if (cancel) "Stopped early" else "Done")
+                finish(when { cancel -> "Stopped early"; last?.halted == true -> "Halted at the 30% drawdown limit"; else -> "Done" })
             } catch (e: Exception) { finish(if (cancel) "Stopped early" else "Failed: ${e.message}") }
             finally { done() }
         }.start()
     }
 
-    @Synchronized private fun add(line: String) { events.addFirst(line); if (events.size > 300) events.removeLast() }
     @Synchronized private fun update(p: Progress, text: String) {
         last = p; status = text; curve.add(p.equity)
-        // Halve the resolution when the chart gets long
         if (curve.size > 600) { val half = curve.filterIndexed { i, _ -> i % 2 == 0 }; curve.clear(); curve.addAll(half) }
     }
     @Synchronized private fun loading(done: Int, text: String) { percent = done; step = text }
@@ -103,9 +93,7 @@ class Backtests(private val settings: Settings, private val cache: CandleCache, 
     @Synchronized
     fun state(): JSONObject {
         val p = last
-        return JSONObject().put("running", running).put("status", status).put("percent", percent).put("step", step).put("warning", warning).put("start", startBalance)
-            .put("equity", p?.equity ?: startBalance).put("wallet", p?.wallet ?: startBalance).put("open", p?.open ?: 0)
-            .put("trades", p?.trades ?: 0).put("wins", p?.wins ?: 0).put("liquidations", p?.liquidations ?: 0)
-            .put("drawdown", p?.drawdown ?: 0.0).put("curve", JSONArray(curve)).put("events", JSONArray(events.toList()))
+        return JSONObject().put("running", running).put("status", status).put("percent", percent).put("step", step).put("start", startBalance)
+            .put("equity", p?.equity ?: startBalance).put("open", p?.open ?: 0).put("drawdown", p?.drawdown ?: 0.0).put("curve", JSONArray(curve))
     }
 }
