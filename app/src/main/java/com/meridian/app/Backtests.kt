@@ -52,6 +52,8 @@ class Backtests(private val settings: Settings) {
     @Volatile private var running = false
     private var status = ""
     private var warning = ""
+    private var percent = 0
+    private var step = ""
     private var startBalance = 0.0
     private var last: Progress? = null
     private val curve = ArrayList<Double>()
@@ -75,14 +77,14 @@ class Backtests(private val settings: Settings) {
         val halts = a.getBoolean("halts")
         warning = (if (from < day.parse("2026-01-01")!!.time) "The model was trained on data before 2026, so results for those dates are inflated and do not show what it would have done. " else "") +
             "Coins Binance has delisted are missing. Liquidation price is approximate."
-        startBalance = balance; status = "Loading market data"; last = null; curve.clear(); events.clear()
+        startBalance = balance; status = "Loading market data"; last = null; percent = 0; step = "Getting the coin list"; curve.clear(); events.clear()
         cancel = false; running = true
         Thread {
             try {
                 val stamp = utc("dd MMM yy HH:mm")
                 Backtest(BinanceHistory { cancel }, settings.model, risk, balance, halts, { cancel },
                     { t, line -> add("${stamp.format(Date(t))}  $line") },
-                    { p -> update(p, "Running: ${day.format(Date(p.time))}") }).run(from, to)
+                    { p -> update(p, "Running: ${day.format(Date(p.time))}") }, ::loading).run(from, to)
                 finish(if (cancel) "Stopped early" else "Done")
             } catch (e: Exception) { finish(if (cancel) "Stopped early" else "Failed: ${e.message}") }
         }.start()
@@ -94,12 +96,13 @@ class Backtests(private val settings: Settings) {
         // Halve the resolution when the chart gets long
         if (curve.size > 600) { val half = curve.filterIndexed { i, _ -> i % 2 == 0 }; curve.clear(); curve.addAll(half) }
     }
+    @Synchronized private fun loading(done: Int, text: String) { percent = done; step = text }
     @Synchronized private fun finish(text: String) { status = text; running = false }
 
     @Synchronized
     fun state(): JSONObject {
         val p = last
-        return JSONObject().put("running", running).put("status", status).put("warning", warning).put("start", startBalance)
+        return JSONObject().put("running", running).put("status", status).put("percent", percent).put("step", step).put("warning", warning).put("start", startBalance)
             .put("equity", p?.equity ?: startBalance).put("wallet", p?.wallet ?: startBalance).put("open", p?.open ?: 0)
             .put("trades", p?.trades ?: 0).put("wins", p?.wins ?: 0).put("liquidations", p?.liquidations ?: 0)
             .put("drawdown", p?.drawdown ?: 0.0).put("curve", JSONArray(curve)).put("events", JSONArray(events.toList()))

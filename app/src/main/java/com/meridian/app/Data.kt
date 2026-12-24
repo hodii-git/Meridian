@@ -46,8 +46,10 @@ object Vault {
 
 class Settings(private val context: Context) {
     val store = PrefStore(context, "settings")
-    /** Version 7 is testnet only, whatever an older version had saved. */
-    val live = false
+    /** A new key, so a switch left on by an old version never starts real trading by itself. */
+    var live: Boolean
+        get() = store.get("live8") == "true"
+        set(v) = store.put("live8", "$v")
     var running: Boolean
         get() = store.get("running") == "true"
         set(v) = store.put("running", "$v")

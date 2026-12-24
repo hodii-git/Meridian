@@ -317,9 +317,11 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
         document.activeElement.blur();
         call("btStart", { from: btForm.from, to: btForm.to, balance: btForm.balance, lev: btForm.lev || (bot ? bot.lev : "10"), halts: btForm.halts }).then(function () { msg = ""; pull(); }, fail);
       }),
+      run ? h("div", { class: "bar", role: "progressbar", "aria-valuenow": bt.percent, "aria-valuemin": 0, "aria-valuemax": 100 }, h("i", { style: "width:" + bt.percent + "%" })) : null,
+      run ? h("span", { class: "small", "aria-live": "polite" }, bt.percent + "% · " + bt.step) : null,
       msg ? h("p", { class: "err" }, msg) : null,
       note("2 minute candles for entries and exits, 2 hour signals. Long periods can take a long time, so keep the app open.")])];
-    if (!bt || !bt.status) return out;
+    if (!bt || !bt.status) return out.concat(research());
     var ret = (bt.equity / bt.start - 1) * 100;
     out.push(h("section", { class: "hero" },
       h("div", {}, h("span", { class: "kicker" }, bt.status), h("h2", {}, run ? "Balance now" : "Final balance")),
@@ -329,7 +331,15 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
         fig(bt.trades, "Closed trades"), fig(bt.wins, "Wins"), fig(bt.liquidations, "Liquidations", bt.liquidations ? "down" : ""))));
     if (bt.warning) out.push(card("Read this first", note(bt.warning)));
     out.push(card("Trades, newest first", bt.events.length ? h("pre", { class: "log" }, bt.events.join("\n")) : empty("No trades yet.")));
-    return out;
+    return out.concat(research());
+  }
+  function research() {
+    var line = function (t) { return h("p", { class: "small muted", style: "margin:0" }, t); };
+    var period = function (name, ret, dd, funded) { return card(name, [h("div", { class: "figs" }, fig(ret, "Return", ret.charAt(0) === "+" ? "up" : "down"), fig(dd, "Worst drop"), fig(funded, "With 1% extra cost", funded.charAt(0) === "+" ? "up" : "down"))]); };
+    return [h("section", { class: "hero" }, h("div", {}, h("span", { class: "kicker" }, "Research result, not a promise"), h("h2", {}, "Not proven")),
+      line("The model made money in 2026 and failed in 2025. These figures used much less exposure than 10x."),
+      line("Tested on 918 coins with 2 hour candles. Real funding fees were not included.")),
+      period("2025 (unseen)", "+9%", "45%", "-63%"), period("2026 to November (unseen)", "+157%", "20%", "+17%")];
   }
   function kv(l, v, cls) { return h("div", {}, h("span", {}, l), h("b", { class: cls }, v)); }
 
@@ -357,8 +367,14 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
   function botView() {
     if (!bot) return [empty("Loading…")];
     var b = bot, out = msg ? [h("p", { class: "small", "aria-live": "polite" }, msg)] : [];
-    out.push(card("Testnet: fake money", [h("p", { class: "small muted" }, "Version 7 shorts only and cannot trade real money. Its model has not passed testing.")]));
-    out.push(card("Settings", [field("key", "Demo Trading API key (blank keeps the saved one)", "password", ""), field("secret", "API secret", "password", ""), field("risk", "Position size (0.5 is tested and the most allowed)", "number", b.risk), field("lev", "Leverage (1 to 20). At 10x a rise of about 9% liquidates", "number", b.lev),
+    out.push(card(b.live ? "Live: real money" : "Testnet: fake money", [
+      h("p", { class: "small muted" }, b.live ? "Orders spend real funds." : "The model has not passed testing. Practise here first."),
+      btn(b.live ? "Switch to testnet" : "Switch to live", "btn", function () {
+        if (b.running) { msg = "Stop the bot first."; render(); window.scrollTo(0, 0); return; }
+        if (!b.live) return ask({ title: "Trade real money?", body: "At 10x a rise of about 9% liquidates a short. The model lost in 2025 testing. You can lose this money.", word: "LIVE", yes: "Go live", danger: true, onyes: function (w) { call("mode", { live: true, confirm: w }).then(switched, fail); } });
+        call("mode", { live: false }).then(switched, fail);
+      })]));
+    out.push(card("Settings", [field("key", (b.live ? "Real Binance" : "Demo Trading") + " API key (blank keeps the saved one)", "password", ""), field("secret", "API secret", "password", ""), field("risk", "Position size (0.5 is tested and the most allowed)", "number", b.risk), field("lev", "Leverage (1 to 20). At 10x a rise of about 9% liquidates", "number", b.lev),
       btn("Save settings", "btn primary", function () {
         call("save", { key: $("key").value, secret: $("secret").value, risk: $("risk").value, lev: $("lev").value }).then(function () { form = {}; msg = "Saved."; err = histErr = ""; snap = hist = mkt = null; lastMkt = 0; pull(); }, fail);
         window.scrollTo(0, 0);
@@ -377,7 +393,7 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
     var y = window.scrollY, nodes = tab === "home" ? homeView() : tab === "test" ? testView() : tab === "history" ? historyView() : botView();
     if (overlay && overlay !== "menu") nodes.push(sheet());
     v.textContent = ""; nodes.forEach(function (n) { v.appendChild(n); }); window.scrollTo(0, y);
-    $("sandbox").hidden = !bot || bot.live; $("sandbox").textContent = "Testnet · no real money";
+    $("sandbox").hidden = !bot; $("sandbox").textContent = bot && bot.live ? "LIVE · real money" : "Testnet · no real money";
     document.querySelectorAll(".tabs button").forEach(function (x) { x.className = x.dataset.tab === tab ? "on" : ""; });
   }
   var busy = false, lastHist = 0, lastMkt = 0, busyMkt = false;

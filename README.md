@@ -1,6 +1,6 @@
 # Meridian 7
 
-Personal Binance USDS-M futures bot for Android. No server. **Shorts only, testnet only.**
+Personal Binance USDS-M futures bot for Android. No server. **Shorts only.** Starts on testnet; live mode is on the Bot tab and needs you to type LIVE.
 
 ## Strategy: momentum exhaustion
 After each 2 hour candle it ranks all USDT perpetuals by 24 hour change. Among the top 10 gainers

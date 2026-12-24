@@ -102,6 +102,13 @@ class MainActivity : Activity() {
             "kill" -> send("KILL")
             "close" -> settings.engine(settings::log).closeSymbol(a.getString("symbol"))
             "save" -> save(a)
+            "mode" -> {
+                requireStopped()
+                val live = a.getBoolean("live")
+                if (live) require(a.optString("confirm") == "LIVE") { "Type LIVE to confirm" }
+                settings.live = live
+                client = null
+            }
             "reset" -> { requireStopped(); settings.engine(settings::log).resume() }
             "battery" -> runOnUiThread {
                 startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))

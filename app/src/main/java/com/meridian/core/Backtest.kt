@@ -28,6 +28,8 @@ class Backtest(
     private val data: History, private val model: Model, private val risk: Risk, private val start: Double,
     private val halts: Boolean, private val cancelled: () -> Boolean,
     private val event: (Long, String) -> Unit, private val progress: (Progress) -> Unit,
+    /** Share of the whole test that is done, 0 to 100, and what is happening. */
+    private val loading: (Int, String) -> Unit = { _, _ -> },
 ) {
     private class Trade(val symbol: String, val since: Long, val entry: Double, val qty: Double, val margin: Double,
         val stop: Double, val liq: Double, val path: Map<Long, Candle>, val funding: ArrayDeque<Pair<Long, Double>>) {
@@ -71,8 +73,14 @@ class Backtest(
             // 30 days of 2 hour candles at a time, so a long test fits in a phone's memory
             val end = min(time + 30 * DAY, to)
             val bars = HashMap<String, List<Candle>>()
+            val first = time
+            val total = (to - from).toDouble()
+            // Downloading is the first half of each block, replaying it the second
+            fun percent(done: Double) = (done * 100 / total).toInt().coerceIn(0, 100)
+            var n = 0
             for ((symbol, since) in listed) {
                 if (cancelled()) return
+                loading(percent(first - from + (end - first) * 0.5 * n / listed.size), "Downloading prices: ${++n} of ${listed.size} coins")
                 if (since >= end) continue
                 val c = data.twoHour(symbol, time - Exhaustion.BARS * BAR, end - BAR)
                 if (c.isNotEmpty()) bars[symbol] = c
@@ -82,6 +90,7 @@ class Backtest(
                 if (!halted) enter(time, to, listed, bars, btc)
                 walk(time, min(time + BAR, to))
                 report(min(time + BAR, to))
+                loading(percent(first - from + (end - first) * 0.5 + (time + BAR - first) * 0.5), "Replaying trades")
                 time += BAR
             }
             btc = btc.takeLast(Exhaustion.BTC_BARS)
