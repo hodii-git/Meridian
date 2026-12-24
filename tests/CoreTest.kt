@@ -99,5 +99,6 @@ fun main() {
         val x = Fake(List(260) { bar(it, 100.0, 100.0) }).apply { pos = Position("BTCUSDT", 1.0, 100.0, 100.0) }
         val e = Engine(x, Mem(), cfg) {}; e.cycle(); check(x.prepares == 0); x.pos = null; e.cycle(); check(x.prepares == 1)
     }
+    t("manual close flattens and removes the stop") { val x = Fake(breakout()); val e = Engine(x, Mem(), cfg) {}; e.cycle(); e.closeSymbol("BTCUSDT"); check(x.pos == null && x.stops.isEmpty()) }
     println("$passed tests passed")
 }

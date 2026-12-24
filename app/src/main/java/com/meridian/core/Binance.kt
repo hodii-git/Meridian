@@ -110,6 +110,11 @@ class Binance(private val key: String, private val secret: String, testnet: Bool
         .map { Position(it["symbol"] as String, it["positionAmt"].num(), it["entryPrice"].num(), it["markPrice"].num()) }
         .filter { it.amount != 0.0 }
 
+    fun account() = call("GET", "/fapi/v3/account", signed = true).obj()
+    fun positionDetails() = call("GET", "/fapi/v3/positionRisk", signed = true).arr().map { it.obj() }.filter { it["positionAmt"].num() != 0.0 }
+    fun userTrades(symbol: String) = call("GET", "/fapi/v1/userTrades", listOf("symbol" to symbol, "limit" to "200"), true).arr().map { it.obj() }
+    fun income(since: Long) = call("GET", "/fapi/v1/income", listOf("startTime" to "$since", "limit" to "1000"), true).arr().map { it.obj() }
+
     override fun filters(symbol: String): Filters {
         val all = info ?: call("GET", "/fapi/v1/exchangeInfo").obj()["symbols"].arr().map { it.obj() }.associate { s ->
             val f = s["filters"].arr().map { it.obj() }.associateBy { it["filterType"] as String }

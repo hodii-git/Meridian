@@ -8,8 +8,9 @@ Personal Binance USDⓈ-M futures bot for Android. No server.
    A computer is easiest; GitHub's phone web upload does not keep folders.
 3. Open **Actions > Build APK**. When it is green, download `meridian-apk`, unzip, install.
 
-Each build is signed with a new debug key, so updating means uninstalling first
-(you re-enter keys; open positions and their stops stay on Binance).
+The signing key is kept in the Actions cache, so new builds install over old ones.
+If the cache expires, uninstall first (positions and stops stay on Binance).
+Forgot the app password? Clear the app's data and enter your API keys again.
 
 ## First run
 1. Create **Demo Trading** API keys on Binance and save them in testnet mode.

@@ -131,6 +131,14 @@ class Engine(private val ex: Exchange, private val store: Store, private val cfg
         ex.cancelAll(symbol)
     }
 
+    /** Manual close of one position from the app. */
+    @Synchronized
+    fun closeSymbol(symbol: String) {
+        val pos = ex.positions().firstOrNull { it.symbol == symbol } ?: return
+        close(symbol, pos)
+        log("$symbol: closed by you")
+    }
+
     /** Emergency stop: halt first, then close everything on the configured symbols. */
     @Synchronized
     fun kill(reason: String = "Kill switch") {
