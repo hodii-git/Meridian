@@ -289,9 +289,9 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
     if (!mkt) return card("Live market", empty("Loading prices…"));
     return card("Live market", [h("ul", { class: "list" }, mkt.rows.map(function (r) {
       if (r.error) return h("li", {}, h("b", {}, r.symbol), h("p", { class: "err" }, r.error));
-      var n = Math.round(r.strength * 6);
-      return h("li", {}, h("div", { class: "line" }, av(r.symbol), h("div", { class: "who" }, h("b", {}, r.symbol), h("span", {}, n ? n + " of 6 trend signals on" : "No uptrend: staying out")), h("div", { class: "rt" }, h("div", { class: "amt" }, price(r.price)))),
-        r.trigger > 0 ? h("p", { class: "small muted", style: "margin:.6rem 0 0" }, (n ? "Buys more" : "Buys") + " if the day closes above " + price(r.trigger) + ".") : null,
+      var n = Math.round(Math.abs(r.strength) * 6);
+      return h("li", {}, h("div", { class: "line" }, av(r.symbol), h("div", { class: "who" }, h("b", {}, r.symbol), h("span", {}, n ? n + " of 6 " + (r.strength > 0 ? "buy" : "sell") + " signals on" : "No trend: staying out")), h("div", { class: "rt" }, h("div", { class: "amt" }, price(r.price)))),
+        r.trigger > 0 && r.strength >= 0 ? h("p", { class: "small muted", style: "margin:.6rem 0 0" }, (n ? "Buys more" : "Buys") + " if the day closes above " + price(r.trigger) + ".") : null,
         r.stop > 0 ? h("p", { class: "small muted", style: "margin:0" }, "Protective stop " + price(r.stop)) : null,
         h("p", { class: "small muted", style: "margin:0" }, "Daily close " + when(r.closes)));
     }))], h("span", { class: "pill s-paid" }, "Live"));
@@ -300,7 +300,7 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
     if (!bot) return [empty("Loading…")];
     var b = bot, out = msg ? [h("p", { class: "small", "aria-live": "polite" }, msg)] : [];
     out.push(h("section", { class: "hero" }, h("div", {}, h("span", { class: "kicker" }, "3 years of real prices"), h("h2", {}, "Backtest")),
-      h("p", { class: "small muted", style: "margin:0" }, "All coins in one account, with fees and funding. The rules were chosen using 2021 to 2024 prices, so judge them mostly by the last year. Live trading needs a pass, including a profitable last year."),
+      h("p", { class: "small muted", style: "margin:0" }, "All coins in one account, with fees and funding. It buys uptrends and sells short when Bitcoin is weak. These rules were picked after seeing these results, so expect worse in real trading."),
       b.testing ? h("div", { class: "bar", role: "progressbar", "aria-valuenow": b.percent, "aria-valuemin": 0, "aria-valuemax": 100 }, h("i", { style: "width:" + b.percent + "%" })) : null,
       b.testing ? h("span", { class: "small", "aria-live": "polite" }, b.percent + "% · " + b.progress) : null,
       h("button", { class: "btn primary", type: "button", disabled: b.testing, onclick: function () { msg = ""; call("backtest").then(pull, fail); } }, b.testing ? "Running…" : "Run backtest")));

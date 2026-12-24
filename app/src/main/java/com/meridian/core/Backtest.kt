@@ -40,13 +40,14 @@ object Backtest {
      * protective stops fill at the worse of stop or gap open. Funding is charged on every open position.
      * Scores the latest [window] days.
      */
-    fun portfolio(data: Map<String, List<Candle>>, risk: Risk, costs: Costs = Costs(), window: Int = 1095, start: Double = 10_000.0): Report {
+    fun portfolio(data: Map<String, List<Candle>>, risk: Risk, costs: Costs = Costs(), window: Int = 1095, start: Double = 10_000.0, traded: Set<String> = data.keys): Report {
+        val bear = Trend.downtrend(requireNotNull(data[Trend.MARKET] ?: data.values.firstOrNull()))
         class Book(val symbol: String, val c: List<Candle>) {
-            val t = Trend(c)
+            val t = Trend(c, bear)
             val index = c.indices.associateBy { c[it].openTime / Trend.DAY }
             var qty = 0.0; var last = 0.0; var pnl = 0.0; var since = 0L
         }
-        val books = data.map { Book(it.key, it.value) }
+        val books = data.filterKeys { it in traded }.map { Book(it.key, it.value) }
         val days = books.flatMap { it.index.keys }.distinct().sorted().takeLast(window)
         val trades = ArrayList<Trade>()
         val curve = ArrayList<Double>()
@@ -55,10 +56,11 @@ object Backtest {
         var dd = 0.0
 
         fun fill(b: Book, target: Double, price: Double, time: Long) {
+            if (b.qty * target < 0) fill(b, 0.0, price, time) // long to short is two trades
             val delta = target - b.qty
             val cost = Math.abs(delta) * price * (costs.fee + costs.slippage)
             equity -= cost; b.pnl -= cost
-            if (b.qty == 0.0 && target > 0) b.since = time
+            if (b.qty == 0.0 && target != 0.0) b.since = time
             b.qty = target
             if (target == 0.0) { trades.add(Trade(b.symbol, b.since, b.pnl)); b.pnl = 0.0 }
         }
@@ -71,19 +73,20 @@ object Backtest {
             for (b in books) {
                 val i = b.index[day] ?: continue
                 val bar = b.c[i]
-                if (b.qty > 0) mark(b, bar.open)
+                if (b.qty != 0.0) mark(b, bar.open)
                 b.last = bar.open
                 if (i < Trend.WARMUP) continue
                 val wanted = risk.weight(b.t.strength[i - 1], b.t.vol[i - 1], books.size)
-                val exposure = books.sumOf { it.qty * it.last }
-                val room = max(0.0, equity * risk.maxLeverage - (exposure - b.qty * bar.open))
-                val target = min(wanted * equity, room) / bar.open
+                val exposure = books.sumOf { Math.abs(it.qty) * it.last }
+                val room = max(0.0, equity * risk.maxLeverage - (exposure - Math.abs(b.qty) * bar.open))
+                val target = Math.copySign(min(Math.abs(wanted) * equity, room), wanted) / bar.open
                 if (risk.worthTrading(b.qty, target)) fill(b, target, bar.open, bar.openTime)
-                if (b.qty > 0) {
-                    val funding = b.qty * bar.open * costs.fundingPer8h * 3
+                if (b.qty != 0.0) {
+                    val funding = Math.abs(b.qty) * bar.open * costs.fundingPer8h * 3
                     equity -= funding; b.pnl -= funding
                     val stop = b.t.stop[i - 1]
-                    if (bar.low <= stop) { val exit = min(bar.open, stop); mark(b, exit); fill(b, 0.0, exit, bar.closeTime) }
+                    val long = b.qty > 0
+                    if (stop > 0 && (if (long) bar.low <= stop else bar.high >= stop)) { val exit = if (long) min(bar.open, stop) else max(bar.open, stop); mark(b, exit); fill(b, 0.0, exit, bar.closeTime) }
                     else mark(b, bar.close)
                 }
             }
@@ -91,7 +94,7 @@ object Backtest {
             dd = max(dd, (peak - equity) / peak)
             curve.add(equity)
         }
-        for (b in books) if (b.qty > 0) fill(b, 0.0, b.last, 0L)
+        for (b in books) if (b.qty != 0.0) fill(b, 0.0, b.last, 0L)
         if (curve.isNotEmpty()) curve[curve.lastIndex] = equity
         val yearAgo = if (curve.size > 365) curve[curve.size - 366] else start
         return Report((equity / start - 1) * 100, dd * 100, trades, (equity / yearAgo - 1) * 100, curve.size)

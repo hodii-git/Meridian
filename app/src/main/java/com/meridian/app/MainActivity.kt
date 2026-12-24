@@ -194,11 +194,12 @@ class MainActivity : Activity() {
     /** What the strategy sees right now, whether or not the bot is running. */
     private fun market(): JSONObject {
         val rows = JSONArray()
+        val bear = runCatching { Trend.downtrend(market.candles(Trend.MARKET, "1d", 500)) }.getOrDefault(emptySet())
         for (symbol in settings.symbols) {
             val row = JSONObject().put("symbol", symbol)
             try {
                 val candles = market.candles(symbol, "1d", 500)
-                val trend = Trend(candles)
+                val trend = Trend(candles, bear)
                 val i = candles.lastIndex
                 row.put("price", market.price(symbol)).put("strength", trend.strength[i]).put("trigger", trend.trigger[i])
                     .put("stop", trend.stop[i]).put("closes", candles[i].closeTime + Trend.DAY)
@@ -256,10 +257,10 @@ class MainActivity : Activity() {
                     progress = "Downloading $sym"
                     percent = n * 90 / symbols.size
                     sym to market.history(sym, "1d", 1500)
-                }.toMap()
+                }.toMap() + (Trend.MARKET to market.history(Trend.MARKET, "1d", 1500))
                 progress = "Testing the portfolio"
                 percent = 90
-                val report = Backtest.portfolio(data, risk)
+                val report = Backtest.portfolio(data, risk, traded = symbols.toSet())
                 require(report.days >= 700) { "Not enough price history to test" }
                 settings.store.put("passed.portfolio", if (report.passes) "${System.currentTimeMillis()}|$passKey" else null)
                 val coins = JSONArray()

@@ -106,7 +106,7 @@ fun main() {
         x.next(110.0); e.cycle(); check(x.orders == 2)
     }
     t("late start does not chase") { val x = Fake(breakout()).apply { lag = 7 * 3_600_000 }; engine(x).cycle(); check(x.orders == 0) }
-    t("an old short is closed") {
+    t("a short the trend does not back is closed") {
         val x = Fake(flat()).apply { pos = Position("BTCUSDT", -1.0, 100.0, 100.0) }; engine(x).cycle(); check(x.pos == null)
     }
     t("margin setup is applied after an inherited position closes") {
@@ -114,6 +114,14 @@ fun main() {
         val e = engine(x); e.cycle(); check(x.prepares == 0); x.pos = null; e.cycle(); check(x.prepares == 1)
     }
     t("manual close flattens and removes the stop") { val x = Fake(breakout()); val e = engine(x); e.cycle(); e.closeSymbol("BTCUSDT"); check(x.pos == null && x.stops.isEmpty()) }
+    t("shorts only in a market downtrend, with the stop above") {
+        val d = flat(250) + bar(250, 100.0, 95.0)
+        check(Trend(d).strength[250] == 0.0)
+        val x = Fake(d); engine(x).cycle()
+        check(x.pos!!.amount < 0 && x.stops.size == 1 && x.stops[0].side == Side.SHORT && x.stops[0].trigger > 95)
+        val r = Backtest.portfolio(mapOf("BTCUSDT" to d + bar(251, 95.0, 90.0) + bar(252, 90.0, 80.0)), Risk())
+        check(r.returnPct > 0 && r.trades.size == 1) { r.toString() }
+    }
     t("ten symbols by default") { check(Config().symbols.size == 10 && Config().symbols.distinct().size == 10) }
     println("$passed tests passed")
 }

@@ -58,7 +58,7 @@ class Settings(private val context: Context) {
     fun state() = PrefStore(context, "state_$mode")
 
     /** Live trading needs a passing portfolio backtest from the last 7 days, on these coins and risk settings. */
-    fun passKey() = "v5/${risk.riskPerTrade}/${risk.maxLeverage}/${symbols.sorted().joinToString("+")}"
+    fun passKey() = "v6/${risk.riskPerTrade}/${risk.maxLeverage}/${symbols.sorted().joinToString("+")}"
     fun passed(): Boolean {
         val (at, settings) = store.get("passed.portfolio")?.split("|") ?: return false
         return settings == passKey() && System.currentTimeMillis() - at.toLong() < 7 * 86_400_000L
