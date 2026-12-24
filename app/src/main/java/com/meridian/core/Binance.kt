@@ -1,0 +1,154 @@
+package com.meridian.core
+
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+
+class ApiException(val code: Int, message: String) : Exception("Binance $code: $message")
+
+data class Filters(val tick: BigDecimal, val step: BigDecimal, val minQty: Double, val minNotional: Double)
+data class Position(val symbol: String, val amount: Double, val entry: Double, val mark: Double)
+data class Stop(val id: String, val side: Side, val trigger: Double)
+
+/** The engine talks to this, so it can be tested against a fake exchange. */
+interface Exchange {
+    fun now(): Long
+    fun candles(symbol: String, interval: String, limit: Int): List<Candle>
+    fun price(symbol: String): Double
+    fun equity(): Double
+    fun positions(): List<Position>
+    fun filters(symbol: String): Filters
+    fun prepare(symbol: String, leverage: Int)
+    fun market(symbol: String, buy: Boolean, qty: String, reduceOnly: Boolean)
+    fun stops(symbol: String): List<Stop>
+    fun placeStop(symbol: String, positionSide: Side, qty: String, trigger: String)
+    fun cancelStop(id: String)
+    fun cancelAll(symbol: String)
+}
+
+fun floorTo(v: Double, step: BigDecimal): String =
+    BigDecimal.valueOf(v).divide(step, 0, RoundingMode.DOWN).multiply(step).stripTrailingZeros().toPlainString()
+
+fun sign(secret: String, payload: String): String {
+    val mac = Mac.getInstance("HmacSHA256")
+    mac.init(SecretKeySpec(secret.toByteArray(), "HmacSHA256"))
+    return mac.doFinal(payload.toByteArray()).joinToString("") { "%02x".format(it) }
+}
+
+class Binance(private val key: String, private val secret: String, testnet: Boolean) : Exchange {
+    private val base = if (testnet) "https://demo-fapi.binance.com" else "https://fapi.binance.com"
+    private var offset: Long? = null
+    private var info: Map<String, Filters>? = null
+
+    override fun now(): Long = System.currentTimeMillis() + (offset ?: sync())
+
+    private fun sync(): Long {
+        val t0 = System.currentTimeMillis()
+        val server = call("GET", "/fapi/v1/time").obj()["serverTime"].num().toLong()
+        return (server - (t0 + System.currentTimeMillis()) / 2).also { offset = it }
+    }
+
+    /** No automatic retry: a lost reply to an order may still have executed. The engine reconciles instead. */
+    private fun call(method: String, path: String, params: List<Pair<String, String>> = emptyList(), signed: Boolean = false): Any? {
+        var query = params.joinToString("&") { "${it.first}=${URLEncoder.encode(it.second, "UTF-8")}" }
+        if (signed) {
+            val extra = "recvWindow=5000&timestamp=${now()}"
+            query = if (query.isEmpty()) extra else "$query&$extra"
+            query += "&signature=${sign(secret, query)}"
+        }
+        val conn = URL(base + path + if (query.isEmpty()) "" else "?$query").openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = method
+            conn.connectTimeout = 10_000
+            conn.readTimeout = 15_000
+            if (key.isNotEmpty()) conn.setRequestProperty("X-MBX-APIKEY", key)
+            val status = conn.responseCode
+            val body = (if (status < 400) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+            if (status >= 400) {
+                val err = runCatching { Json.parse(body).obj() }.getOrNull()
+                val code = err?.get("code")?.num()?.toInt() ?: status
+                if (code == -1021) offset = null
+                throw ApiException(code, err?.get("msg")?.toString() ?: "HTTP $status")
+            }
+            return Json.parse(body)
+        } finally { conn.disconnect() }
+    }
+
+    private fun klines(symbol: String, interval: String, limit: Int, end: Long?): List<Candle> {
+        val q = mutableListOf("symbol" to symbol, "interval" to interval, "limit" to "$limit")
+        if (end != null) q += "endTime" to "$end"
+        return call("GET", "/fapi/v1/klines", q).arr().map { val a = it.arr()
+            Candle(a[0].num().toLong(), a[1].num(), a[2].num(), a[3].num(), a[4].num(), a[6].num().toLong()) }
+    }
+
+    /** Closed candles only. */
+    override fun candles(symbol: String, interval: String, limit: Int) = klines(symbol, interval, limit, null).filter { it.closeTime < now() }
+
+    /** Paged history for backtests, oldest first. */
+    fun history(symbol: String, interval: String, total: Int): List<Candle> {
+        val all = ArrayList<Candle>()
+        var end: Long? = null
+        while (all.size < total) {
+            val page = klines(symbol, interval, 1500, end)
+            if (page.isEmpty()) break
+            all.addAll(0, page)
+            end = page.first().openTime - 1
+            if (page.size < 1500) break
+        }
+        return all.filter { it.closeTime < now() }.takeLast(total)
+    }
+
+    override fun price(symbol: String) = call("GET", "/fapi/v1/ticker/price", listOf("symbol" to symbol)).obj()["price"].num()
+
+    override fun equity() = call("GET", "/fapi/v3/account", signed = true).obj()["totalMarginBalance"].num()
+
+    override fun positions() = call("GET", "/fapi/v3/positionRisk", signed = true).arr().map { it.obj() }
+        .map { Position(it["symbol"] as String, it["positionAmt"].num(), it["entryPrice"].num(), it["markPrice"].num()) }
+        .filter { it.amount != 0.0 }
+
+    override fun filters(symbol: String): Filters {
+        val all = info ?: call("GET", "/fapi/v1/exchangeInfo").obj()["symbols"].arr().map { it.obj() }.associate { s ->
+            val f = s["filters"].arr().map { it.obj() }.associateBy { it["filterType"] as String }
+            (s["symbol"] as String) to Filters(
+                BigDecimal(f["PRICE_FILTER"]?.get("tickSize")?.toString() ?: "0.01"),
+                BigDecimal(f["LOT_SIZE"]?.get("stepSize")?.toString() ?: "0.001"),
+                f["LOT_SIZE"]?.get("minQty")?.num() ?: 0.001,
+                f["MIN_NOTIONAL"]?.get("notional")?.num() ?: 5.0)
+        }.also { info = it }
+        return all[symbol] ?: error("Unknown symbol $symbol")
+    }
+
+    override fun prepare(symbol: String, leverage: Int) {
+        val hedge = call("GET", "/fapi/v1/positionSide/dual", signed = true).obj()["dualSidePosition"] as Boolean
+        check(!hedge) { "Set Binance Futures to One-way position mode, then restart" }
+        try { call("POST", "/fapi/v1/marginType", listOf("symbol" to symbol, "marginType" to "ISOLATED"), true) }
+        catch (e: ApiException) { if (e.code != -4046) throw e } // already isolated
+        call("POST", "/fapi/v1/leverage", listOf("symbol" to symbol, "leverage" to "$leverage"), true)
+    }
+
+    override fun market(symbol: String, buy: Boolean, qty: String, reduceOnly: Boolean) {
+        call("POST", "/fapi/v1/order", listOf("symbol" to symbol, "side" to if (buy) "BUY" else "SELL", "type" to "MARKET",
+            "quantity" to qty, "reduceOnly" to "$reduceOnly", "newOrderRespType" to "RESULT"), true)
+    }
+
+    override fun stops(symbol: String) = call("GET", "/fapi/v1/openAlgoOrders", listOf("symbol" to symbol), true).arr().map { it.obj() }
+        .filter { it["orderType"] == "STOP_MARKET" }
+        .map { Stop(it["algoId"].num().toLong().toString(), if (it["side"] == "SELL") Side.LONG else Side.SHORT, it["triggerPrice"].num()) }
+
+    override fun placeStop(symbol: String, positionSide: Side, qty: String, trigger: String) {
+        call("POST", "/fapi/v1/algoOrder", listOf("algoType" to "CONDITIONAL", "symbol" to symbol,
+            "side" to if (positionSide == Side.LONG) "SELL" else "BUY", "type" to "STOP_MARKET",
+            "triggerPrice" to trigger, "quantity" to qty, "reduceOnly" to "true", "workingType" to "MARK_PRICE"), true)
+    }
+
+    override fun cancelStop(id: String) { call("DELETE", "/fapi/v1/algoOrder", listOf("algoId" to id), true) }
+
+    override fun cancelAll(symbol: String) {
+        call("DELETE", "/fapi/v1/algoOpenOrders", listOf("symbol" to symbol), true)
+        call("DELETE", "/fapi/v1/allOpenOrders", listOf("symbol" to symbol), true)
+    }
+}
