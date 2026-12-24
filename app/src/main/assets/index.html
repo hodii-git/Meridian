@@ -182,8 +182,11 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
 <div id="app" hidden>
   <header class="top">
     <h1 class="wordmark">Meridian</h1>
+    <div class="row"><button id="refreshBtn" class="menu-btn" type="button" aria-label="Refresh"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 3v5h-5"/></svg></button>
     <button id="menuBtn" class="menu-btn" type="button" aria-label="Open menu" aria-haspopup="menu" aria-expanded="false" aria-controls="menu"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 5h18M8 12h13M13 19h8"/></svg></button>
+  </div>
   </header>
+  <p id="refreshing" class="small muted" style="text-align:center;margin:0" role="status" hidden>Refreshing…</p>
   <div id="menuScrim" class="scrim" hidden></div>
   <div id="menu" class="menu" role="dialog" aria-label="Menu" hidden>
     <div class="menu-row">
@@ -344,14 +347,14 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
       })]));
     out.push(card("Settings", [field("key", "API key (blank keeps the saved one)", "password", ""), field("secret", "API secret", "password", ""), field("symbols", "Symbols, comma separated", "text", b.symbolText), field("risk", "Risk per trade, % (max 2)", "number", b.risk), field("lev", "Max leverage (1 to 3)", "number", b.lev),
       btn("Save settings", "btn primary", function () {
-        call("save", { key: $("key").value, secret: $("secret").value, symbols: $("symbols").value, risk: $("risk").value, lev: $("lev").value }).then(function () { form = {}; msg = "Saved."; snap = hist = mkt = null; lastMkt = 0; pull(); }, fail);
+        call("save", { key: $("key").value, secret: $("secret").value, symbols: $("symbols").value, risk: $("risk").value, lev: $("lev").value }).then(function () { form = {}; msg = "Saved."; err = histErr = ""; snap = hist = mkt = null; lastMkt = 0; pull(); }, fail);
         window.scrollTo(0, 0);
       }), h("p", { class: "small muted" }, b.hasKey ? "An API key is saved for this mode." : "No API key saved for this mode.")]));
     out.push(card("Controls", h("div", { class: "row wrapRow" }, btn("Reset after a halt", "btn", function () { call("reset").then(function () { msg = "Halt cleared."; pull(); }, fail); }), btn("Allow background running", "btn", function () { call("battery").catch(fail); }))));
     out.push(card("Activity", h("pre", { class: "log" }, b.log || "Nothing yet.")));
     return out;
   }
-  function switched() { snap = hist = null; form = {}; msg = "Mode changed."; pull(); }
+  function switched() { err = histErr = ""; snap = hist = null; form = {}; msg = "Mode changed."; pull(); }
 
   /* ---------- shell ---------- */
   function render() {
@@ -391,6 +394,15 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
   $("menuScrim").addEventListener("click", close);
   $("logout").addEventListener("click", function () { call("lock").then(lock); });
   document.querySelectorAll(".tabs button").forEach(function (b) { b.addEventListener("click", function () { tab = b.dataset.tab; msg = ""; overlay = null; if (tab === "history") lastHist = 0; render(); pull(); window.scrollTo(0, 0); }); });
+  function refresh() {
+    if (!unlocked || !$("refreshing").hidden) return;
+    $("refreshing").hidden = false; lastHist = lastMkt = 0; msg = ""; pull();
+    setTimeout(function () { $("refreshing").hidden = true; }, 1200);
+  }
+  $("refreshBtn").addEventListener("click", refresh);
+  var startY = null;
+  document.addEventListener("touchstart", function (e) { startY = window.scrollY <= 0 && !overlay ? e.touches[0].clientY : null; }, { passive: true });
+  document.addEventListener("touchend", function (e) { if (startY != null && e.changedTouches[0].clientY - startY > 90) refresh(); startY = null; }, { passive: true });
   setInterval(pull, 5000);
   lock();
 })();

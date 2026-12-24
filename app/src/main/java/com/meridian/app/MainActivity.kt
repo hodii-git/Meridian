@@ -70,6 +70,12 @@ class MainActivity : Activity() {
         fun call(id: Int, method: String, args: String) {
             io.execute {
                 val reply = try { "true, ${handle(method, JSONObject(args))}" }
+                catch (e: ApiException) {
+                    val hint = if (e.code != -2015) e.message!! else if (settings.live)
+                        "Binance rejected the key. Check Futures is enabled and your phone's current IP address is on the key."
+                        else "Binance rejected the key. Testnet needs a Demo Trading key, not your real Binance key."
+                    "false, ${JSONObject.quote(hint)}"
+                }
                 catch (e: Exception) { "false, ${JSONObject.quote(e.message ?: "Something went wrong")}" }
                 runOnUiThread { web.evaluateJavascript("window.__reply($id, $reply)", null) }
             }
