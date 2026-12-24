@@ -4,8 +4,11 @@ import kotlin.math.sqrt
 
 const val DAY = 86_400_000L
 
-/** One finished UTC day of one coin. funding is the sum of that day's funding rates. */
-data class DayBar(val close: Double, val quoteVolume: Double, val funding: Double = 0.0)
+/**
+ * One finished UTC day of one coin. funding is the sum of that day's funding rates.
+ * buyers is the share of traded value that came from aggressive buyers, 0 to 1.
+ */
+data class DayBar(val close: Double, val quoteVolume: Double, val funding: Double = 0.0, val buyers: Double = Double.NaN)
 
 /**
  * Port of meridian_momentum_backtest.py: the average of five long/short sleeves.
@@ -13,6 +16,12 @@ data class DayBar(val close: Double, val quoteVolume: Double, val funding: Doubl
  */
 object Strategy {
     const val HISTORY = 75
+    /** Days of funding the weights read, counting the days used to measure recent swings. */
+    const val FUNDING_DAYS = 50
+    private const val SWING_DAYS = 10
+    /** Yearly swing the book is allowed before it is made smaller. */
+    private const val MAX_SWING = 0.30
+    private const val COST = 0.001
     private val EXCLUDED = setOf("USDCUSDT", "BUSDUSDT", "BTCDOMUSDT", "TUSDUSDT", "FDUSDUSDT")
 
     fun tradable(symbol: String) = symbol.endsWith("USDT") && symbol !in EXCLUDED
@@ -50,22 +59,55 @@ object Strategy {
         return high.associateWith { 0.5 / high.size } + low.associateWith { -0.5 / low.size }
     }
 
-    fun weights(data: Map<String, Map<Long, DayBar>>, day: Long): Map<String, Double> {
+    /**
+     * The five sleeves, made smaller when their own last 10 days swung hard. Never made bigger.
+     * memo keeps finished days so a backtest does not work them out again.
+     */
+    fun weights(data: Map<String, Map<Long, DayBar>>, day: Long, memo: MutableMap<Long, Map<String, Double>> = HashMap()): Map<String, Double> {
+        fun at(d: Long) = memo.getOrPut(d) { sleeves(data, d) }
+        val returns = (day - SWING_DAYS until day).map { d ->
+            val now = at(d)
+            val before = at(d - 1)
+            val gain = now.entries.sumOf { (s, w) ->
+                val a = data[s]?.get(d)?.close
+                val b = data[s]?.get(d + 1)
+                if (a == null || b == null) 0.0 else w * (b.close / a - 1 - b.funding)
+            }
+            val turnover = (now.keys + before.keys).sumOf { kotlin.math.abs((now[it] ?: 0.0) - (before[it] ?: 0.0)) }
+            gain - turnover * COST
+        }
+        val mean = returns.average()
+        val swing = sqrt(returns.sumOf { (it - mean) * (it - mean) } / (returns.size - 1) * 365)
+        val size = if (swing > MAX_SWING) MAX_SWING / swing else 1.0
+        return at(day).mapValues { it.value * size }
+    }
+
+    private fun buyers(bars: Map<Long, DayBar>, day: Long, lookback: Int): Double? {
+        val v = (day - lookback + 1..day).mapNotNull { bars[it]?.buyers?.takeIf { b -> !b.isNaN() } }
+        return if (v.isEmpty()) null else v.average()
+    }
+
+    /** The average of the seven sleeves at full size. */
+    fun sleeves(data: Map<String, Map<Long, DayBar>>, day: Long): Map<String, Double> {
         val total = HashMap<String, Double>()
         fun add(w: Map<String, Double>, scale: Double) = w.forEach { (s, v) -> total.merge(s, v * scale, Double::plus) }
-        // Four sleeves on the top 30, each smoothed over the last 7 days
+        // Six sleeves, each smoothed over the last 7 days
         for (d in day - 6..day) {
             val top = universe(data, d, 30)
             for (lookback in listOf(7, 14, 30))
-                add(longShort(top.mapNotNull { s -> momentum(data.getValue(s), d, lookback)?.let { s to it } }.toMap()), 1.0 / 35)
-            add(longShort(top.associateWith { carry(data.getValue(it), d, 30) }), 1.0 / 35)
+                add(longShort(top.mapNotNull { s -> momentum(data.getValue(s), d, lookback)?.let { s to it } }.toMap()), 1.0 / 49)
+            add(longShort(top.associateWith { carry(data.getValue(it), d, 30) }), 1.0 / 49)
+            // Buyer pressure on the top 30 and top 120: buy where buyers push hardest, short where sellers do
+            for (group in listOf(top, universe(data, d, 120)))
+                for (lookback in listOf(7, 14, 30))
+                    add(longShort(group.mapNotNull { s -> buyers(data.getValue(s), d, lookback)?.let { s to it } }.toMap()), 1.0 / 147)
         }
         // Funding sleeve on the top 120, rebalanced daily
-        add(longShort(universe(data, day, 120).associateWith { carry(data.getValue(it), day, 7) }), 1.0 / 5)
+        add(longShort(universe(data, day, 120).associateWith { carry(data.getValue(it), day, 7) }), 1.0 / 7)
         return total.filterValues { kotlin.math.abs(it) > 1e-9 }
     }
 
     /** Coins whose funding history the weights depend on. */
     fun fundingNeeded(data: Map<String, Map<Long, DayBar>>, day: Long): Set<String> =
-        ((day - 6..day).flatMap { universe(data, it, 30) } + universe(data, day, 120)).toSet()
+        ((day - SWING_DAYS - 7..day).flatMap { universe(data, it, 30) } + (day - SWING_DAYS - 7..day).flatMap { universe(data, it, 120) }).toSet()
 }

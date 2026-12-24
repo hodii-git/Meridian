@@ -36,7 +36,7 @@ class Backtest(
             loading(n * 40 / symbols.size, "Prices: $s")
             val c = history.daily(s, first * DAY, (toDay + 3) * DAY - 1)
             if (c.isNotEmpty()) {
-                bars[s] = c.associate { it.openTime / DAY to DayBar(it.close, it.quoteVolume) }
+                bars[s] = c.associate { it.openTime / DAY to DayBar(it.close, it.quoteVolume, buyers = it.takerBuy / it.quoteVolume) }
                 prices[s] = c.associateBy { it.openTime / DAY }
             }
         }
@@ -53,16 +53,16 @@ class Backtest(
 
         // Funding only for coins the weights will read
         val needed = HashSet<String>()
-        for (d in fromDay - 6..toDay) {
+        for (d in fromDay - 17..toDay) {
             check(!cancelled()) { "Stopped" }
             if (d >= fromDay) roll(d)
             needed += Strategy.universe(window, d, 30)
-            if (d >= fromDay) needed += Strategy.universe(window, d, 120)
+            needed += Strategy.universe(window, d, 120)
         }
         needed.forEachIndexed { n, s ->
             check(!cancelled()) { "Stopped" }
             loading(40 + n * 60 / needed.size, "Funding: $s")
-            val f = history.funding(s, (fromDay - 40) * DAY, (toDay + 2) * DAY - 1)
+            val f = history.funding(s, (fromDay - Strategy.FUNDING_DAYS) * DAY, (toDay + 2) * DAY - 1)
                 .groupBy { it.first / DAY }.mapValues { d -> d.value.sumOf { it.second } }
             bars[s] = bars.getValue(s).mapValues { (d, b) -> b.copy(funding = f[d] ?: 0.0) }
         }
@@ -80,6 +80,7 @@ class Backtest(
         var trades = 0
         var wins = 0
         var liquidations = 0
+        val memo = HashMap<Long, Map<String, Double>>()
         fun finish(s: String, time: Long) {
             val pnl = open.remove(s) ?: return
             entry.remove(s)
@@ -91,7 +92,7 @@ class Backtest(
         for (d in fromDay..toDay) {
             check(!cancelled()) { "Stopped" }
             roll(d)
-            val w = Strategy.weights(window, d).mapValues { it.value * risk.scale }
+            val w = Strategy.weights(window, d, memo).mapValues { it.value * risk.scale }
             val time = (d + 1) * DAY
             val start = equity
             for (s in (w.keys + held.keys).toList()) {

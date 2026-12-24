@@ -71,7 +71,7 @@ class Engine(
         // A thin load would rank the wrong coins
         if (failed > symbols.size / 10 || data.values.none { day in it }) { log("Rebalance delayed: market data incomplete"); return null }
         for (s in Strategy.fundingNeeded(data, day)) {
-            val funding = market.dailyFunding(s, day - 40)
+            val funding = market.dailyFunding(s, day - Strategy.FUNDING_DAYS)
             data[s] = data.getValue(s).mapValues { (d, b) -> b.copy(funding = funding[d] ?: 0.0) }
             pause(700) // Binance limits funding history requests
         }

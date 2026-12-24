@@ -96,9 +96,19 @@ class Binance(private val key: String, private val secret: String, testnet: Bool
             "endTime" to "$end", "limit" to "$limit")).arr().map { candle(it.arr()) }
 
     /** Funding time to rate. */
-    fun funding(symbol: String, start: Long, end: Long): List<Pair<Long, Double>> =
-        call("GET", "/fapi/v1/fundingRate", listOf("symbol" to symbol, "startTime" to "$start", "endTime" to "$end", "limit" to "1000"))
-            .arr().map { it.obj() }.map { it["fundingTime"].num().toLong() to it["fundingRate"].num() }
+    /** Binance returns at most 1000 rates at a time, oldest first, so longer spans are paged. */
+    fun funding(symbol: String, start: Long, end: Long): List<Pair<Long, Double>> {
+        val all = ArrayList<Pair<Long, Double>>()
+        var from = start
+        while (from <= end) {
+            val page = call("GET", "/fapi/v1/fundingRate", listOf("symbol" to symbol, "startTime" to "$from", "endTime" to "$end", "limit" to "1000"))
+                .arr().map { it.obj() }.map { it["fundingTime"].num().toLong() to it["fundingRate"].num() }
+            all.addAll(page)
+            if (page.size < 1000) break
+            from = page.last().first + 1
+        }
+        return all
+    }
 
     private fun candle(a: List<Any?>) = Candle(a[0].num().toLong(), a[1].num(), a[2].num(), a[3].num(), a[4].num(),
         a[6].num().toLong(), a[7].num(), a[8].num(), a[10].num())
@@ -110,7 +120,7 @@ class Binance(private val key: String, private val secret: String, testnet: Bool
     override fun days(symbol: String, count: Int): Map<Long, DayBar> {
         val t = now()
         return klines(symbol, "1d", count + 1, null).filter { it.closeTime < t }
-            .associate { it.openTime / DAY to DayBar(it.close, it.quoteVolume) }
+            .associate { it.openTime / DAY to DayBar(it.close, it.quoteVolume, buyers = it.takerBuy / it.quoteVolume) }
     }
 
     override fun dailyFunding(symbol: String, fromDay: Long): Map<Long, Double> =
