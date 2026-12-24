@@ -390,11 +390,15 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
         if (!b.live) return ask({ title: "Trade real money?", body: "This strategy has no per-coin stops. May to August 2026 all lost in testing. You can lose this money.", word: "LIVE", yes: "Go live", danger: true, onyes: function (w) { call("mode", { live: true, confirm: w }).then(switched, fail); } });
         call("mode", { live: false }).then(switched, fail);
       })]));
-    out.push(card("Settings", [field("key", (b.live ? "Real Binance" : "Demo Trading") + " API key (blank keeps the saved one)", "password", ""), field("secret", "API secret", "password", ""), field("symbols", "Symbols for the Live market card, comma separated", "text", b.symbolText), field("risk", "Position size, % of the strategy (95 is the most)", "number", b.risk), field("lev", "Leverage (1 is tested). At 10x a 9% move against a position liquidates it", "number", b.lev),
-      btn("Save settings", "btn primary", function () {
-        call("save", { key: $("key").value, secret: $("secret").value, symbols: $("symbols").value, risk: $("risk").value, lev: $("lev").value }).then(function () { form = {}; msg = "Saved."; err = histErr = ""; snap = hist = mkt = trend = null; lastMkt = lastTrend = 0; pull(); }, fail);
-        window.scrollTo(0, 0);
-      }), h("p", { class: "small muted" }, b.hasKey ? "An API key is saved." : "No API key saved.")]));
+    var saveAll = function () {
+      call("save", { key: $("key").value, secret: $("secret").value, symbols: $("symbols").value, risk: $("risk").value, lev: $("lev").value }).then(function () { form = {}; msg = "Saved."; err = histErr = ""; snap = hist = mkt = trend = null; lastMkt = lastTrend = 0; pull(); }, fail);
+      window.scrollTo(0, 0);
+    };
+    out.push(card("Position size", [field("risk", "How much of your balance to trade with, % (1 to 95)", "number", b.risk),
+      h("p", { class: "small muted" }, "This is the most that all open trades add up to, shared between the coins. The bot uses less when prices swing hard. Stop the bot before saving."),
+      btn("Save position size", "btn primary", saveAll)]));
+    out.push(card("Settings", [field("key", (b.live ? "Real Binance" : "Demo Trading") + " API key (blank keeps the saved one)", "password", ""), field("secret", "API secret", "password", ""), field("symbols", "Symbols for the Live market card, comma separated", "text", b.symbolText), field("lev", "Leverage (1 is tested). At 10x a 9% move against a position liquidates it", "number", b.lev),
+      btn("Save settings", "btn primary", saveAll), h("p", { class: "small muted" }, b.hasKey ? "An API key is saved." : "No API key saved.")]));
     out.push(btSettings());
     out.push(card("Controls", h("div", { class: "row wrapRow" }, btn("Reset after a halt", "btn", function () { call("reset").then(function () { msg = "Halt cleared."; pull(); }, fail); }), btn("Allow background running", "btn", function () { call("battery").catch(fail); }))));
     out.push(card("Activity", h("pre", { class: "log" }, b.log || "Nothing yet.")));
