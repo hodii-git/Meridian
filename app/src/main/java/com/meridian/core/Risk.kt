@@ -1,30 +1,31 @@
 package com.meridian.core
 
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 
 data class Risk(
+    /** Size dial. 0.005 is the tested setting; 0.01 doubles every position, and roughly the drawdown. */
     val riskPerTrade: Double = 0.005,
     val maxLeverage: Double = 2.0,
     val dailyLossLimit: Double = 0.03,
     val maxDrawdown: Double = 0.15,
-    val maxPositions: Int = 2,
 ) {
     init {
-        require(riskPerTrade > 0 && riskPerTrade <= 0.02) { "Risk per trade must be above 0 and at most 2%" }
+        require(riskPerTrade > 0 && riskPerTrade <= 0.01) { "Position size setting must be above 0 and at most 1" }
         require(maxLeverage >= 1 && maxLeverage <= 3) { "Leverage must be 1x to 3x" }
     }
 
-    /**
-     * Quantity such that hitting the stop loses about riskPerTrade of equity.
-     * Total exposure across positions is capped at equity * maxLeverage.
-     */
-    fun size(equity: Double, entry: Double, stop: Double, openNotional: Double = 0.0): Double {
-        val dist = abs(entry - stop)
-        if (equity <= 0 || entry <= 0 || dist <= 0) return 0.0
-        val room = (equity * maxLeverage - openNotional).coerceAtLeast(0.0)
-        return min(equity * riskPerTrade / dist, room / entry)
+    /** Target position value as a fraction of equity. Never more than 15% in one coin. */
+    fun weight(strength: Double, vol: Double, symbols: Int): Double {
+        if (strength <= 0 || vol <= 0) return 0.0
+        val scale = riskPerTrade / 0.005
+        return min(strength * scale * 0.30 / max(symbols, 10) / vol, 0.15 * scale)
     }
+
+    /** Skip tiny adjustments so fees do not eat the edge. Entries and full exits always go through. */
+    fun worthTrading(current: Double, target: Double) =
+        if (current == 0.0 || target == 0.0) current != target else abs(target - current) > 0.2 * target
 
     /** Reason to halt, or null. */
     fun breach(equity: Double, dayStart: Double, peak: Double): String? = when {

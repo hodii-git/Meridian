@@ -3,58 +3,71 @@ package com.meridian.core
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
 
 data class Candle(val openTime: Long, val open: Double, val high: Double, val low: Double, val close: Double, val closeTime: Long)
 
-data class Params(val entryLen: Int = 40, val trendLen: Int = 200, val atrLen: Int = 14, val stopAtr: Double = 2.5, val trailAtr: Double = 3.5) {
-    val warmup get() = max(max(entryLen, trendLen), atrLen) + 1
-}
-
 enum class Side(val sign: Int) { LONG(1), SHORT(-1) }
 
-/** Donchian breakout with an EMA trend filter and an ATR trailing stop. Shared by live trading and backtest. */
-class Series(val candles: List<Candle>, val p: Params) {
-    val ema = DoubleArray(candles.size)
-    val atr = DoubleArray(candles.size)
+/**
+ * Daily trend-following ensemble, long only. Six breakout systems (5 to 90 days) each hold or stand
+ * aside: in on a close above the prior N-day high, out on a close below a rising mid-channel line.
+ * Position size is the share of systems that are in, scaled down for volatile coins.
+ * The rules are fixed. Nothing is re-tuned to make a backtest look better.
+ * Shared by live trading and backtest. Day i uses only data up to i.
+ */
+class Trend(val candles: List<Candle>) {
+    /** Share of the systems that are long, 0 to 1. */
+    val strength = DoubleArray(candles.size)
+    /** Protective stop for the exchange: one ATR under the loosest active exit line. 0 when flat. */
+    val stop = DoubleArray(candles.size)
+    /** Annualised volatility. */
+    val vol = DoubleArray(candles.size)
+    /** Highest close needed to add a new system, or 0 when all are in. */
+    val trigger = DoubleArray(candles.size)
 
     init {
-        val k = 2.0 / (p.trendLen + 1)
+        val exit = DoubleArray(LOOKBACKS.size)
+        val long = BooleanArray(LOOKBACKS.size)
+        var variance = 0.0
+        var atr = 0.0
         for (i in candles.indices) {
             val c = candles[i]
-            ema[i] = if (i == 0) c.close else ema[i - 1] + k * (c.close - ema[i - 1])
             val prev = if (i == 0) c.close else candles[i - 1].close
             val tr = max(c.high - c.low, max(abs(c.high - prev), abs(c.low - prev)))
-            // Wilder smoothing, seeded with a running mean
-            val n = min(i + 1, p.atrLen)
-            atr[i] = if (i == 0) tr else atr[i - 1] + (tr - atr[i - 1]) / n
+            atr += (tr - atr) / min(i + 1, 20)
+            val ret = c.close / prev - 1
+            variance += (ret * ret - variance) * max(2.0 / 31, 1.0 / (i + 1))
+            vol[i] = sqrt(variance * 365)
+            var lowest = Double.MAX_VALUE
+            var next = Double.MAX_VALUE
+            for ((k, n) in LOOKBACKS.withIndex()) {
+                if (i >= n) {
+                    var hi = -Double.MAX_VALUE
+                    var lo = Double.MAX_VALUE
+                    for (j in i - n until i) { hi = max(hi, candles[j].high); lo = min(lo, candles[j].low) }
+                    val mid = (hi + lo) / 2
+                    if (!long[k]) {
+                        if (c.close > hi) { long[k] = true; exit[k] = mid }
+                    } else {
+                        exit[k] = max(exit[k], mid)
+                        if (c.close < exit[k]) long[k] = false
+                    }
+                }
+                if (long[k]) lowest = min(lowest, exit[k])
+                else if (i + 1 >= n) next = min(next, (i + 1 - n..i).maxOf { candles[it].high })
+            }
+            val active = long.count { it }
+            strength[i] = active.toDouble() / LOOKBACKS.size
+            stop[i] = if (active == 0) 0.0 else max(lowest - atr, c.close * 0.5)
+            trigger[i] = if (next == Double.MAX_VALUE) 0.0 else next
         }
     }
 
-    /** Signal formed when candle i CLOSES. Uses only data up to i. */
-    fun signal(i: Int): Side? {
-        if (i < p.warmup) return null
-        var hi = -Double.MAX_VALUE
-        var lo = Double.MAX_VALUE
-        for (j in i - p.entryLen until i) { hi = max(hi, candles[j].high); lo = min(lo, candles[j].low) }
-        val c = candles[i].close
-        return when {
-            c > hi && c > ema[i] -> Side.LONG
-            c < lo && c < ema[i] -> Side.SHORT
-            else -> null
-        }
-    }
-
-    /** Prices the NEXT candle close must beat to signal: (above for long, below for short). */
-    fun breakoutLevels(i: Int): Pair<Double, Double> {
-        val window = candles.subList(max(0, i + 1 - p.entryLen), i + 1)
-        return window.maxOf { it.high } to window.minOf { it.low }
-    }
-
-    fun initialStop(side: Side, entry: Double, i: Int) = entry - side.sign * p.stopAtr * atr[i]
-
-    /** Chandelier trail from the best price since entry. The stop only ever tightens. */
-    fun trail(side: Side, current: Double, best: Double, i: Int): Double {
-        val t = best - side.sign * p.trailAtr * atr[i]
-        return if (side == Side.LONG) max(current, t) else min(current, t)
+    companion object {
+        val LOOKBACKS = intArrayOf(5, 10, 20, 30, 60, 90)
+        /** Days of history needed before the slowest system means anything. */
+        const val WARMUP = 100
+        const val DAY = 86_400_000L
     }
 }

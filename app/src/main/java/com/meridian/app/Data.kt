@@ -52,24 +52,21 @@ class Settings(private val context: Context) {
     var running: Boolean
         get() = store.get("running") == "true"
         set(v) = store.put("running", "$v")
-    val symbols get() = (store.get("symbols") ?: "BTCUSDT,ETHUSDT").split(",").map { it.trim().uppercase() }.filter { it.isNotEmpty() }
-    val risk get() = Risk(riskPerTrade = (store.get("risk")?.toDouble() ?: 0.5) / 100, maxLeverage = store.get("lev")?.toDouble() ?: 2.0)
+    val symbols get() = (store.get("symbols10") ?: DEFAULT_SYMBOLS.joinToString(",")).split(",").map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct()
+    val risk get() = Risk(riskPerTrade = (store.get("risk")?.toDouble() ?: 0.5).coerceAtMost(1.0) / 100, maxLeverage = store.get("lev")?.toDouble() ?: 2.0)
     private val mode get() = if (live) "live" else "test"
     fun state() = PrefStore(context, "state_$mode")
 
-    fun params(symbol: String): Params = store.get("params.$symbol")?.split(",")?.let {
-        Params(entryLen = it[0].toInt(), stopAtr = it[1].toDouble(), trailAtr = it[2].toDouble()) } ?: Params()
-
-    /** Live trading needs a passing walk-forward from the last 7 days on every symbol, at the same risk settings. */
-    fun passKey() = "${risk.riskPerTrade}/${risk.maxLeverage}"
-    fun passed(symbol: String): Boolean {
-        val (at, settings) = store.get("passed.$symbol")?.split("|") ?: return false
+    /** Live trading needs a passing portfolio backtest from the last 7 days, on these coins and risk settings. */
+    fun passKey() = "v5/${risk.riskPerTrade}/${risk.maxLeverage}/${symbols.sorted().joinToString("+")}"
+    fun passed(): Boolean {
+        val (at, settings) = store.get("passed.portfolio")?.split("|") ?: return false
         return settings == passKey() && System.currentTimeMillis() - at.toLong() < 7 * 86_400_000L
     }
 
     fun client() = Binance(Vault.load(store, "key_$mode"), Vault.load(store, "secret_$mode"), testnet = !live)
     fun saveKeys(key: String, secret: String) { Vault.save(store, "key_$mode", key); Vault.save(store, "secret_$mode", secret) }
-    fun engine(log: (String) -> Unit) = Engine(client(), state(), Config(symbols, params = symbols.associateWith { params(it) }, risk = risk), log)
+    fun engine(log: (String) -> Unit) = Engine(client(), state(), Config(symbols, risk), log)
 
     @Synchronized
     fun log(line: String) {

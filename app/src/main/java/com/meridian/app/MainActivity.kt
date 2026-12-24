@@ -97,7 +97,7 @@ class MainActivity : Activity() {
             "market" -> return market()
             "start" -> {
                 require(settings.store.get("key_${if (settings.live) "live" else "test"}") != null) { "Save your API key on the Bot tab first" }
-                if (settings.live) require(settings.symbols.all { settings.passed(it) }) { "Live mode is locked until every symbol passes on the Backtest tab. Testnet does not need a pass." }
+                if (settings.live) require(settings.passed()) { "Live mode is locked until the portfolio passes on the Backtest tab. Testnet does not need a pass." }
                 send("START")
             }
             "stop" -> send("STOP")
@@ -152,16 +152,12 @@ class MainActivity : Activity() {
     private fun requireStopped() = require(!settings.running) { "Stop the bot first" }
 
     private fun botState(): JSONObject {
-        val symbols = JSONArray()
-        settings.symbols.forEach {
-            val result = settings.store.get("result.$it")?.let { json -> JSONObject(json) }
-            symbols.put(JSONObject().put("symbol", it).put("passed", settings.passed(it)).put("result", result ?: JSONObject.NULL))
-        }
+        val result = settings.store.get("result.portfolio")?.let { JSONObject(it) }
         val mode = if (settings.live) "live" else "test"
         return JSONObject().put("live", settings.live).put("running", settings.running).put("testing", testing)
             .put("progress", progress).put("percent", percent)
             .put("status", if (settings.running) settings.store.get("status") ?: "Starting" else "The bot is stopped")
-            .put("symbols", symbols).put("symbolText", settings.symbols.joinToString(","))
+            .put("result", result ?: JSONObject.NULL).put("passed", settings.passed()).put("symbolText", settings.symbols.joinToString(","))
             .put("risk", settings.store.get("risk") ?: "0.5").put("lev", settings.store.get("lev") ?: "2")
             .put("hasKey", settings.store.get("key_$mode") != null).put("log", settings.store.get("log") ?: "")
     }
@@ -201,12 +197,11 @@ class MainActivity : Activity() {
         for (symbol in settings.symbols) {
             val row = JSONObject().put("symbol", symbol)
             try {
-                val p = settings.params(symbol)
-                val candles = market.candles(symbol, "4h", 1000)
-                val series = Series(candles, p)
-                val (high, low) = series.breakoutLevels(candles.lastIndex)
-                row.put("price", market.price(symbol)).put("high", high).put("low", low)
-                    .put("ema", series.ema[candles.lastIndex]).put("closes", candles.last().closeTime + 4 * 3_600_000L)
+                val candles = market.candles(symbol, "1d", 500)
+                val trend = Trend(candles)
+                val i = candles.lastIndex
+                row.put("price", market.price(symbol)).put("strength", trend.strength[i]).put("trigger", trend.trigger[i])
+                    .put("stop", trend.stop[i]).put("closes", candles[i].closeTime + Trend.DAY)
             } catch (e: Exception) { row.put("error", e.message ?: "No data") }
             rows.put(row)
         }
@@ -218,7 +213,7 @@ class MainActivity : Activity() {
         val since = api.now() - 7 * 86_400_000L + 60_000
         val income = api.income(since)
         fun total(type: String) = income.filter { it["incomeType"] == type && (it["asset"] == "USDT" || it["asset"] == "USDC") }.sumOf { it["income"].num() }
-        val symbols = (settings.symbols + income.mapNotNull { (it["symbol"] as? String)?.takeIf { s -> s.isNotEmpty() } }).distinct().take(10)
+        val symbols = (settings.symbols + income.mapNotNull { (it["symbol"] as? String)?.takeIf { s -> s.isNotEmpty() } }).distinct().take(20)
         val trades = JSONArray()
         symbols.flatMap { api.userTrades(it) }.filter { it["time"].num() >= since }.sortedByDescending { it["time"].num() }.take(200).forEach {
             trades.put(JSONObject().put("symbol", it["symbol"]).put("side", it["side"]).put("qty", it["qty"].num())
@@ -232,6 +227,7 @@ class MainActivity : Activity() {
         val r = a.getString("risk").toDouble()
         val l = a.getString("lev").toDouble()
         Risk(riskPerTrade = r / 100, maxLeverage = l) // validates
+        require(r <= 1) { "Position size setting must be at most 1" }
         val symbols = a.getString("symbols").trim()
         require(symbols.isNotEmpty()) { "Enter at least one symbol" }
         val key = a.getString("key").trim()
@@ -239,7 +235,7 @@ class MainActivity : Activity() {
         if (key.isNotEmpty() || secret.isNotEmpty()) { require(key.isNotEmpty() && secret.isNotEmpty()) { "Enter both key and secret" }; settings.saveKeys(key, secret); client = null }
         settings.store.put("risk", "$r")
         settings.store.put("lev", "$l")
-        settings.store.put("symbols", symbols)
+        settings.store.put("symbols10", symbols)
     }
 
     @Synchronized
@@ -253,24 +249,34 @@ class MainActivity : Activity() {
         percent = 0
         progress = "Starting"
         thread {
-            symbols.forEachIndexed { n, sym ->
-                fun step(text: String, part: Double) { progress = "$sym: $text"; percent = ((n + part) * 100 / symbols.size).toInt() }
-                val result = JSONObject().put("at", System.currentTimeMillis())
-                try {
-                    step("downloading 4 years of prices", 0.0)
-                    val data = market.history(sym, "4h", 8760) { step("downloaded $it of 8760 candles", it / 8760.0 * 0.5) }
-                    val (report, best) = Backtest.walkForward(data, risk) { done, all -> step("testing period $done of $all", 0.5 + 0.5 * done / all) }
-                    settings.store.put("params.$sym", "${best.entryLen},${best.stopAtr},${best.trailAtr}")
-                    settings.store.put("passed.$sym", if (report.passes) "${System.currentTimeMillis()}|$passKey" else null)
-                    result.put("ret", report.returnPct).put("dd", report.maxDrawdownPct).put("trades", report.trades.size)
-                        .put("win", report.winRate).put("pf", report.profitFactor).put("why", report.failures.joinToString(", "))
-                    settings.log("$sym backtest: ${if (report.passes) "PASS" else "FAIL"} | $report")
-                } catch (e: Exception) {
-                    result.put("error", e.message ?: "failed")
-                    settings.log("$sym backtest failed: ${e.message}")
+            val result = JSONObject().put("at", System.currentTimeMillis())
+            try {
+                // Every coin must load. A partial portfolio would be a different test.
+                val data = symbols.mapIndexed { n, sym ->
+                    progress = "Downloading $sym"
+                    percent = n * 90 / symbols.size
+                    sym to market.history(sym, "1d", 1500)
+                }.toMap()
+                progress = "Testing the portfolio"
+                percent = 90
+                val report = Backtest.portfolio(data, risk)
+                require(report.days >= 700) { "Not enough price history to test" }
+                settings.store.put("passed.portfolio", if (report.passes) "${System.currentTimeMillis()}|$passKey" else null)
+                val coins = JSONArray()
+                symbols.forEach { sym ->
+                    val mine = report.trades.filter { it.symbol == sym }
+                    coins.put(JSONObject().put("symbol", sym).put("trades", mine.size).put("pnl", mine.sumOf { it.pnl } / 100)) // % of the 10,000 start
                 }
-                settings.store.put("result.$sym", result.toString())
+                result.put("ret", report.returnPct).put("year", report.lastYearPct).put("dd", report.maxDrawdownPct)
+                    .put("trades", report.trades.size).put("win", report.winRate).put("pf", report.profitFactor)
+                    .put("days", report.days).put("coins", coins).put("why", report.failures.joinToString(", "))
+                settings.log("Backtest: ${if (report.passes) "PASS" else "FAIL"} | $report")
+            } catch (e: Exception) {
+                settings.store.put("passed.portfolio", null)
+                result.put("error", e.message ?: "failed")
+                settings.log("Backtest failed: ${e.message}")
             }
+            settings.store.put("result.portfolio", result.toString())
             percent = 100
             progress = ""
             testing = false

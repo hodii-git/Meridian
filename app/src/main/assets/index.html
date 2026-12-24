@@ -289,28 +289,31 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
     if (!mkt) return card("Live market", empty("Loading prices…"));
     return card("Live market", [h("ul", { class: "list" }, mkt.rows.map(function (r) {
       if (r.error) return h("li", {}, h("b", {}, r.symbol), h("p", { class: "err" }, r.error));
-      var up = r.price > r.ema, level = up ? r.high : r.low, gap = Math.abs(level - r.price) / r.price * 100, past = up ? r.price > level : r.price < level;
-      return h("li", {}, h("div", { class: "line" }, av(r.symbol), h("div", { class: "who" }, h("b", {}, r.symbol), h("span", {}, "Trend " + (up ? "up: looking to buy" : "down: looking to sell"))), h("div", { class: "rt" }, h("div", { class: "amt" }, price(r.price)))),
-        h("p", { class: "small muted", style: "margin:.6rem 0 0" }, past ? "Past " + price(level) + ". Signals only if the candle closes there." : "Needs a close " + (up ? "above " : "below ") + price(level) + " (" + gap.toFixed(2) + "% away)."),
-        h("p", { class: "small muted", style: "margin:0" }, "Candle closes " + when(r.closes)));
+      var n = Math.round(r.strength * 6);
+      return h("li", {}, h("div", { class: "line" }, av(r.symbol), h("div", { class: "who" }, h("b", {}, r.symbol), h("span", {}, n ? n + " of 6 trend signals on" : "No uptrend: staying out")), h("div", { class: "rt" }, h("div", { class: "amt" }, price(r.price)))),
+        r.trigger > 0 ? h("p", { class: "small muted", style: "margin:.6rem 0 0" }, (n ? "Buys more" : "Buys") + " if the day closes above " + price(r.trigger) + ".") : null,
+        r.stop > 0 ? h("p", { class: "small muted", style: "margin:0" }, "Protective stop " + price(r.stop)) : null,
+        h("p", { class: "small muted", style: "margin:0" }, "Daily close " + when(r.closes)));
     }))], h("span", { class: "pill s-paid" }, "Live"));
   }
   function testView() {
     if (!bot) return [empty("Loading…")];
     var b = bot, out = msg ? [h("p", { class: "small", "aria-live": "polite" }, msg)] : [];
-    out.push(h("section", { class: "hero" }, h("div", {}, h("span", { class: "kicker" }, "4 years of real prices"), h("h2", {}, "Backtest")),
-      h("p", { class: "small muted", style: "margin:0" }, "Scores the strategy on periods it was not tuned on, with fees. Live trading needs a pass on every symbol."),
+    out.push(h("section", { class: "hero" }, h("div", {}, h("span", { class: "kicker" }, "3 years of real prices"), h("h2", {}, "Backtest")),
+      h("p", { class: "small muted", style: "margin:0" }, "All coins in one account, with fees and funding. The rules were chosen using 2021 to 2024 prices, so judge them mostly by the last year. Live trading needs a pass, including a profitable last year."),
       b.testing ? h("div", { class: "bar", role: "progressbar", "aria-valuenow": b.percent, "aria-valuemin": 0, "aria-valuemax": 100 }, h("i", { style: "width:" + b.percent + "%" })) : null,
       b.testing ? h("span", { class: "small", "aria-live": "polite" }, b.percent + "% · " + b.progress) : null,
       h("button", { class: "btn primary", type: "button", disabled: b.testing, onclick: function () { msg = ""; call("backtest").then(pull, fail); } }, b.testing ? "Running…" : "Run backtest")));
-    b.symbols.forEach(function (s) {
-      var r = s.result, pill = h("span", { class: "pill " + (s.passed ? "s-paid" : r ? "s-failed" : "s-none") }, s.passed ? "Passed" : r ? (r.error ? "Error" : r.why ? "Failed" : "Run again") : "Not run");
-      var body = !r ? empty("Tap Run backtest.") : r.error ? h("p", { class: "err" }, r.error) : [
-        h("div", { class: "figs" }, fig(signed(r.ret) + "%", "Return", tone(r.ret)), fig(money(r.dd, 1) + "%", "Worst drop"), fig(money(r.pf), "Profit factor")),
-        h("p", { class: "small muted", style: "margin:0" }, r.trades + " trades · " + Math.round(r.win) + "% won · " + when(r.at)),
-        r.why ? h("p", { class: "err" }, "Failed: " + r.why) : null];
-      out.push(card(s.symbol, body, pill));
-    });
+    var r = b.result;
+    var pill = h("span", { class: "pill " + (b.passed ? "s-paid" : r ? "s-failed" : "s-none") }, b.passed ? "Passed" : r ? (r.error ? "Error" : r.why ? "Failed" : "Run again") : "Not run");
+    var body = !r ? empty("Tap Run backtest.") : r.error ? h("p", { class: "err" }, r.error) : [
+      h("div", { class: "figs" }, fig(signed(r.ret) + "%", Math.round(r.days / 365) + " years", tone(r.ret)), fig(signed(r.year) + "%", "Last year", tone(r.year)), fig(money(r.dd, 1) + "%", "Worst drop")),
+      h("p", { class: "small muted", style: "margin:0" }, "Profit factor " + money(r.pf) + " · " + r.trades + " trades · " + Math.round(r.win) + "% won · " + when(r.at)),
+      r.why ? h("p", { class: "err" }, "Failed: " + r.why) : null];
+    out.push(card("Portfolio", body, pill));
+    if (r && r.coins) out.push(card("By coin", h("ul", { class: "list" }, r.coins.map(function (c) {
+      return h("li", {}, h("div", { class: "line" }, av(c.symbol), h("div", { class: "who" }, h("b", {}, c.symbol), h("span", {}, c.trades + " trades")), h("div", { class: "amt " + tone(c.pnl) }, signed(c.pnl) + "%")));
+    }))));
     return out;
   }
   function kv(l, v, cls) { return h("div", {}, h("span", {}, l), h("b", { class: cls }, v)); }
@@ -345,7 +348,7 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
         if (b.live) return call("mode", { live: false }).then(switched, fail);
         ask({ title: "Trade real money?", body: "Futures with leverage can lose money fast. A backtest does not predict the future.", word: "LIVE", yes: "Go live", danger: true, onyes: function (w) { call("mode", { live: true, confirm: w }).then(switched, fail); } });
       })]));
-    out.push(card("Settings", [field("key", "API key (blank keeps the saved one)", "password", ""), field("secret", "API secret", "password", ""), field("symbols", "Symbols, comma separated", "text", b.symbolText), field("risk", "Risk per trade, % (max 2)", "number", b.risk), field("lev", "Max leverage (1 to 3)", "number", b.lev),
+    out.push(card("Settings", [field("key", "API key (blank keeps the saved one)", "password", ""), field("secret", "API secret", "password", ""), field("symbols", "Symbols, comma separated", "text", b.symbolText), field("risk", "Position size (0.5 is tested, max 1)", "number", b.risk), field("lev", "Max leverage (1 to 3)", "number", b.lev),
       btn("Save settings", "btn primary", function () {
         call("save", { key: $("key").value, secret: $("secret").value, symbols: $("symbols").value, risk: $("risk").value, lev: $("lev").value }).then(function () { form = {}; msg = "Saved."; err = histErr = ""; snap = hist = mkt = null; lastMkt = 0; pull(); }, fail);
         window.scrollTo(0, 0);

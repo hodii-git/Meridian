@@ -5,112 +5,95 @@ import kotlin.math.min
 
 data class Costs(val fee: Double = 0.0005, val slippage: Double = 0.0005, val fundingPer8h: Double = 0.0001)
 
-data class Trade(val time: Long, val side: Side, val pnl: Double, val r: Double)
+/** One holding period in one coin, from flat to flat. */
+data class Trade(val symbol: String, val time: Long, val pnl: Double)
 
-data class Report(val returnPct: Double, val maxDrawdownPct: Double, val trades: List<Trade>) {
+data class Report(
+    val returnPct: Double, val maxDrawdownPct: Double, val trades: List<Trade>,
+    /** Return over the latest 365 days alone. */
+    val lastYearPct: Double, val days: Int,
+) {
     val winRate get() = if (trades.isEmpty()) 0.0 else trades.count { it.pnl > 0 } * 100.0 / trades.size
     val profitFactor: Double get() {
         val win = trades.filter { it.pnl > 0 }.sumOf { it.pnl }
         val loss = -trades.filter { it.pnl < 0 }.sumOf { it.pnl }
         return if (loss == 0.0) (if (win > 0) 99.0 else 0.0) else win / loss
     }
-    val avgR get() = if (trades.isEmpty()) 0.0 else trades.sumOf { it.r } / trades.size
     /** A minimum bar, not proof of an edge. */
-    val passes get() = trades.size >= 30 && returnPct > 0 && profitFactor >= 1.2 && maxDrawdownPct < 25
+    val passes get() = failures.isEmpty()
 
     /** Why it did not pass, in plain words. Empty when it did. */
     val failures get() = listOfNotNull(
         "only ${trades.size} trades (needs 30)".takeIf { trades.size < 30 },
         "lost money".takeIf { returnPct <= 0 },
+        "lost %.1f%% in the last year".format(-lastYearPct).takeIf { returnPct > 0 && lastYearPct <= 0 },
         "profit factor %.2f (needs 1.20)".format(profitFactor).takeIf { profitFactor < 1.2 },
-        "drawdown %.0f%% (limit 25%%)".format(maxDrawdownPct).takeIf { maxDrawdownPct >= 25 })
+        "drawdown %.0f%% (limit 15%%)".format(maxDrawdownPct).takeIf { maxDrawdownPct >= 15 })
 
-    override fun toString() = "return %.1f%% | max drawdown %.1f%% | %d trades | win %.0f%% | profit factor %.2f | avg %.2fR"
-        .format(returnPct, maxDrawdownPct, trades.size, winRate, profitFactor, avgR)
+    override fun toString() = "return %.1f%% | last year %.1f%% | max drawdown %.1f%% | %d trades | win %.0f%% | profit factor %.2f"
+        .format(returnPct, lastYearPct, maxDrawdownPct, trades.size, winRate, profitFactor)
 }
 
 object Backtest {
     /**
-     * Single symbol. Signals on close, fills on the next open, stops fill at the worse of stop or gap open.
-     * Funding is charged as a cost on both sides (pessimistic). Trades only entries with index in [from, to).
+     * All coins share one account, as they do live. Decisions on the daily close, filled at the next open,
+     * protective stops fill at the worse of stop or gap open. Funding is charged on every open position.
+     * Scores the latest [window] days.
      */
-    fun run(c: List<Candle>, p: Params, risk: Risk, costs: Costs = Costs(), from: Int = 0, to: Int = c.size, start: Double = 10_000.0): Report {
-        val s = Series(c, p)
+    fun portfolio(data: Map<String, List<Candle>>, risk: Risk, costs: Costs = Costs(), window: Int = 1095, start: Double = 10_000.0): Report {
+        class Book(val symbol: String, val c: List<Candle>) {
+            val t = Trend(c)
+            val index = c.indices.associateBy { c[it].openTime / Trend.DAY }
+            var qty = 0.0; var last = 0.0; var pnl = 0.0; var since = 0L
+        }
+        val books = data.map { Book(it.key, it.value) }
+        val days = books.flatMap { it.index.keys }.distinct().sorted().takeLast(window)
+        val trades = ArrayList<Trade>()
+        val curve = ArrayList<Double>()
         var equity = start
         var peak = start
         var dd = 0.0
-        val trades = ArrayList<Trade>()
-        var side: Side? = null
-        var entry = 0.0; var stop = 0.0; var qty = 0.0; var best = 0.0; var funding = 0.0; var riskCash = 0.0
 
-        fun close(price: Double, time: Long) {
-            val sd = side!!
-            val exit = price * (1 - sd.sign * costs.slippage)
-            val pnl = sd.sign * (exit - entry) * qty - (entry + exit) * qty * costs.fee - funding
-            equity += pnl
-            trades.add(Trade(time, sd, pnl, if (riskCash > 0) pnl / riskCash else 0.0))
-            side = null
+        fun fill(b: Book, target: Double, price: Double, time: Long) {
+            val delta = target - b.qty
+            val cost = Math.abs(delta) * price * (costs.fee + costs.slippage)
+            equity -= cost; b.pnl -= cost
+            if (b.qty == 0.0 && target > 0) b.since = time
+            b.qty = target
+            if (target == 0.0) { trades.add(Trade(b.symbol, b.since, b.pnl)); b.pnl = 0.0 }
+        }
+        fun mark(b: Book, price: Double) {
+            val move = b.qty * (price - b.last)
+            equity += move; b.pnl += move; b.last = price
         }
 
-        for (i in max(from, 1) until min(to, c.size)) {
-            val bar = c[i]
-            if (side == null) {
-                val sig = s.signal(i - 1)
-                if (sig != null) {
-                    val e = bar.open * (1 + sig.sign * costs.slippage)
-                    val st = s.initialStop(sig, e, i - 1)
-                    val q = risk.size(equity, e, st)
-                    if (q > 0) { side = sig; entry = e; stop = st; qty = q; best = e; funding = 0.0; riskCash = equity * risk.riskPerTrade }
+        for (day in days) {
+            for (b in books) {
+                val i = b.index[day] ?: continue
+                val bar = b.c[i]
+                if (b.qty > 0) mark(b, bar.open)
+                b.last = bar.open
+                if (i < Trend.WARMUP) continue
+                val wanted = risk.weight(b.t.strength[i - 1], b.t.vol[i - 1], books.size)
+                val exposure = books.sumOf { it.qty * it.last }
+                val room = max(0.0, equity * risk.maxLeverage - (exposure - b.qty * bar.open))
+                val target = min(wanted * equity, room) / bar.open
+                if (risk.worthTrading(b.qty, target)) fill(b, target, bar.open, bar.openTime)
+                if (b.qty > 0) {
+                    val funding = b.qty * bar.open * costs.fundingPer8h * 3
+                    equity -= funding; b.pnl -= funding
+                    val stop = b.t.stop[i - 1]
+                    if (bar.low <= stop) { val exit = min(bar.open, stop); mark(b, exit); fill(b, 0.0, exit, bar.closeTime) }
+                    else mark(b, bar.close)
                 }
             }
-            val sd = side
-            if (sd != null) {
-                funding += bar.open * qty * costs.fundingPer8h * (bar.closeTime - bar.openTime + 1) / 28_800_000.0
-                val hit = if (sd == Side.LONG) bar.low <= stop else bar.high >= stop
-                if (hit) close(if (sd == Side.LONG) min(bar.open, stop) else max(bar.open, stop), bar.closeTime)
-                else {
-                    best = if (sd == Side.LONG) max(best, bar.high) else min(best, bar.low)
-                    stop = s.trail(sd, stop, best, i)
-                }
-            }
-            val mark = equity + (side?.let { it.sign * (bar.close - entry) * qty - funding } ?: 0.0)
-            peak = max(peak, mark)
-            dd = max(dd, (peak - mark) / peak)
+            peak = max(peak, equity)
+            dd = max(dd, (peak - equity) / peak)
+            curve.add(equity)
         }
-        if (side != null) { val last = c[min(to, c.size) - 1]; close(last.close, last.closeTime) }
-        return Report((equity / start - 1) * 100, dd * 100, trades)
-    }
-
-    val grid = listOf(20, 40, 60).flatMap { e -> listOf(2.0, 2.5, 3.0).flatMap { st -> listOf(3.0, 4.0).map { tr -> Params(entryLen = e, stopAtr = st, trailAtr = tr) } } }
-
-    /**
-     * Walk-forward: pick parameters on a training window, score them on the NEXT unseen window, roll on.
-     * Only the unseen windows are reported.
-     */
-    fun walkForward(c: List<Candle>, risk: Risk, costs: Costs = Costs(), train: Int = 2190, test: Int = 540, progress: (Int, Int) -> Unit = { _, _ -> }): Pair<Report, Params> {
-        require(c.size >= train + test) { "Need at least ${train + test} candles, have ${c.size}" }
-        var equityFactor = 1.0
-        var peak = 1.0
-        var worst = 0.0
-        val trades = ArrayList<Trade>()
-        var at = train
-        fun bestOn(a: Int, b: Int) = grid.maxByOrNull { p ->
-            val r = run(c, p, risk, costs, a, b)
-            if (r.trades.size < 10) -1e9 else r.returnPct / (r.maxDrawdownPct + 1)
-        }!!
-        val windows = (c.size - train + test - 1) / test
-        var done = 0
-        while (at < c.size) {
-            progress(++done, windows)
-            val end = min(at + test, c.size)
-            val r = run(c, bestOn(at - train, at), risk, costs, at, end)
-            // Conservative joined drawdown: each window's drawdown measured from the running peak
-            worst = max(worst, 1 - equityFactor * (1 - r.maxDrawdownPct / 100) / peak)
-            equityFactor *= 1 + r.returnPct / 100
-            peak = max(peak, equityFactor)
-            trades.addAll(r.trades)
-            at = end
-        }
-        return Report((equityFactor - 1) * 100, worst * 100, trades) to bestOn(c.size - train, c.size)
+        for (b in books) if (b.qty > 0) fill(b, 0.0, b.last, 0L)
+        if (curve.isNotEmpty()) curve[curve.lastIndex] = equity
+        val yearAgo = if (curve.size > 365) curve[curve.size - 366] else start
+        return Report((equity / start - 1) * 100, dd * 100, trades, (equity / yearAgo - 1) * 100, curve.size)
     }
 }
