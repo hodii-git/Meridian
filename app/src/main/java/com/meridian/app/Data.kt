@@ -46,27 +46,19 @@ object Vault {
 
 class Settings(private val context: Context) {
     val store = PrefStore(context, "settings")
-    var live: Boolean
-        get() = store.get("live") == "true"
-        set(v) = store.put("live", "$v")
+    /** Version 7 is testnet only, whatever an older version had saved. */
+    val live = false
     var running: Boolean
         get() = store.get("running") == "true"
         set(v) = store.put("running", "$v")
-    val symbols get() = (store.get("symbols10") ?: DEFAULT_SYMBOLS.joinToString(",")).split(",").map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct()
-    val risk get() = Risk(riskPerTrade = (store.get("risk")?.toDouble() ?: 0.5).coerceAtMost(1.0) / 100, maxLeverage = store.get("lev")?.toDouble() ?: 2.0)
+    val risk get() = Risk(riskPerTrade = (store.get("risk7")?.toDouble() ?: 0.5) / 100, maxLeverage = store.get("lev7")?.toDouble() ?: 1.0)
     private val mode get() = if (live) "live" else "test"
-    fun state() = PrefStore(context, "state_$mode")
-
-    /** Live trading needs a passing portfolio backtest from the last 7 days, on these coins and risk settings. */
-    fun passKey() = "v6/${risk.riskPerTrade}/${risk.maxLeverage}/${symbols.sorted().joinToString("+")}"
-    fun passed(): Boolean {
-        val (at, settings) = store.get("passed.portfolio")?.split("|") ?: return false
-        return settings == passKey() && System.currentTimeMillis() - at.toLong() < 7 * 86_400_000L
-    }
+    fun state() = PrefStore(context, "state7_$mode")
+    private val model by lazy { Model(context.assets.open("model.json").bufferedReader().use { it.readText() }) }
 
     fun client() = Binance(Vault.load(store, "key_$mode"), Vault.load(store, "secret_$mode"), testnet = !live)
     fun saveKeys(key: String, secret: String) { Vault.save(store, "key_$mode", key); Vault.save(store, "secret_$mode", secret) }
-    fun engine(log: (String) -> Unit) = Engine(client(), state(), Config(symbols, risk), log)
+    fun engine(log: (String) -> Unit) = Engine(client(), Binance("", "", testnet = false), model, state(), Config(risk), log)
 
     @Synchronized
     fun log(line: String) {
