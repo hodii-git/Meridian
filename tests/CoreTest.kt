@@ -13,14 +13,14 @@ class Fake : Exchange, Market {
     val pos = HashMap<String, Position>()
     var loseReply = false
     var orders = 0
-    val coins = (0 until 10).map { "C${it}USDT" }
+    val coins = (0 until 60).map { "C${it}USDT" }
     override fun now() = time
     override fun universe() = coins.toSet()
     override fun days(symbol: String, count: Int): Map<Long, DayBar> {
         val k = coins.indexOf(symbol)
-        return (TODAY - count until TODAY).associateWith { d -> DayBar(100.0 + (d - TODAY + count) * (k - 4.5) * 0.1 + (d % 3), 1e6 + k) }
+        return (TODAY - count until TODAY).associateWith { d -> DayBar(200.0 + (d - TODAY + count) * (k - 29.5) * 0.02 + (d % 3), 1e6 + k * 37 % 60, buyers = 0.4 + (k * 17 % 60) * 0.003) }
     }
-    override fun dailyFunding(symbol: String, fromDay: Long) = (fromDay until TODAY).associateWith { coins.indexOf(symbol) * 1e-5 }
+    override fun dailyFunding(symbol: String, fromDay: Long) = (fromDay until TODAY).associateWith { (coins.indexOf(symbol) * 23 % 60) * 1e-6 }
     override fun price(symbol: String) = 100.0
     override fun equity() = equity
     override fun positions() = pos.values.toList()
@@ -66,12 +66,13 @@ fun main() {
         check(x.pos.values.sumOf { kotlin.math.abs(it.amount) * it.mark } <= x.equity)
         val n = x.orders; x.time += 3_600_000; e.cycle(); check(x.orders == n)
     }
-    t("never more than 10 positions, strongest first") {
-        val many = (1..30).associate { "S$it" to (if (it % 2 == 0) it else -it) / 1000.0 }
-        val kept = Strategy.strongest(many)
-        check(kept.size == 10 && kept.values.count { it > 0 } == 5 && "S30" in kept && "S2" !in kept)
-        check(Strategy.confidence(0.0325) == 50 && Strategy.confidence(-1.0) == 100)
-        val x = Fake(); engine(x).cycle(); check(x.pos.size <= Strategy.MAX_POSITIONS)
+    t("only confident coins open, stronger ones bigger") {
+        val all = (1..100).associate { "S$it" to (if (it % 2 == 0) it else -it) / 10000.0 }
+        val kept = Strategy.confident(all)
+        check(kept.size == 35 && "S66" in kept && "S65" !in kept)
+        check(kotlin.math.abs(kept.getValue("S100")) > kotlin.math.abs(kept.getValue("S66")))
+        check(kept.values.all { kotlin.math.abs(it) <= 0.15 })
+        check(kotlin.math.abs(kept.values.sumOf { kotlin.math.abs(it) } - all.values.sumOf { kotlin.math.abs(it) }) < 1e-9)
     }
     t("a lost reply does not double a position") {
         val x = Fake().apply { loseReply = true }; val e = engine(x); e.cycle()
