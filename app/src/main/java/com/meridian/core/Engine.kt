@@ -19,12 +19,15 @@ interface Market {
     fun days(symbol: String, count: Int): Map<Long, DayBar>
     /** Funding rates summed per day number. */
     fun dailyFunding(symbol: String, fromDay: Long): Map<Long, Double>
+    /** Finished 2 hour candles, oldest first. */
+    fun recent(symbol: String, count: Int): List<Candle>
 }
 
 /**
  * Rebalances once a day to the strategy's long and short weights.
  * The bot manages ONLY positions it opened itself; anything else on the account is left alone.
- * The tested strategy has no per-coin stops, so the only guard is the drawdown halt.
+ * Between rebalances the safety net (see Guard) watches each coin; the drawdown halt covers the whole account.
+ * No stop orders rest on the exchange, so both work only while the bot is running.
  */
 class Engine(
     private val ex: Exchange, private val market: Market,
@@ -49,12 +52,67 @@ class Engine(
 
         val retryDue = ex.now() - (store.get("tried")?.toLong() ?: 0L) >= RETRY
         // A few minutes after midnight, so the last daily candle is final
+        // The safety net first looks at the candle that closed, on the positions that were open during it
+        watch(day, equity)
         if (store.get("done") != "$day" && ex.now() % DAY >= SETTLE && retryDue) {
             store.put("tried", "${ex.now()}")
             val targets = targets(day - 1)
             if (targets != null && rebalance(targets, equity)) store.put("done", "$day")
+            watch(day, equity)
         }
         return "Running | equity %.2f | today %+.2f%% | positions %d".format(equity, (equity / dayStart - 1) * 100, book().size)
+    }
+
+    private fun guards(): MutableMap<String, Guard.State> = (store.get("guard") ?: "").split(";").filter { it.isNotEmpty() }
+        .associateTo(HashMap()) { line ->
+            val p = line.split(",")
+            p[0] to Guard.State(p[1].toInt(), p[2].toDouble(), p[3].toDouble(), p[4].toBoolean(), p[5].toLong())
+        }
+
+    private fun saveGuards(g: Map<String, Guard.State>) = store.put("guard",
+        g.entries.joinToString(";") { (s, v) -> "$s,${v.side},${v.peak},${v.entry},${v.out},${v.bar}" })
+
+    /** Starts afresh every coin that is new or has changed side; forgets coins no longer wanted. */
+    private fun guards(targets: Map<String, Double>): MutableMap<String, Guard.State> {
+        val old = guards()
+        return targets.filterValues { it != 0.0 }.entries.associateTo(HashMap()) { (s, w) ->
+            val side = if (w > 0) 1 else -1
+            s to (old[s]?.takeIf { it.side == side } ?: Guard.State(side))
+        }
+    }
+
+    /** Runs the safety net: closes coins that reversed badly and reopens those that recovered. */
+    private fun watch(day: Long, equity: Double) {
+        if (store.get("targetDay65") != "${day - 1}" && store.get("targetDay65") != "${day - 2}") return
+        val targets = decode(store.get("targets"))
+        val states = guards(targets)
+        val bar = (ex.now() - SETTLE) / BAR
+        for ((s, state) in states.entries.toList()) {
+            if (halted != null) break
+            try {
+                var next = state
+                if (state.bar != bar) {
+                    next = Guard.step(state, market.recent(s, Guard.CANDLES)).copy(bar = bar)
+                    pause(60)
+                }
+                if (next.out && s in book()) {
+                    if (!state.out) log("$s: safety exit, price reversed")
+                    move(s, 0.0)
+                } else if (state.out && !next.out && ex.positions().none { it.symbol == s && s !in book() }) {
+                    log("$s: recovered, reopening")
+                    // Stays marked out until the order goes through, so a failure is tried again
+                    states[s] = state
+                    saveGuards(states)
+                    move(s, targets.getValue(s) * equity * cfg.risk.scale)
+                }
+                states[s] = next
+            } catch (e: Exception) {
+                log("$s: ${e.message}")
+                if (e is ApiException && (e.code == 429 || e.code == 418 || e.code == -1003)) break
+            }
+            saveGuards(states)
+        }
+        saveGuards(states)
     }
 
     /** Weights decided on the close of [day], cached so a retry does not reload the market. */
@@ -94,7 +152,9 @@ class Engine(
         val ours = book()
         val symbols = (ours + targets.keys).filter { it in ours || it !in held }
         fun value(s: String) = held[s]?.let { it.amount * it.mark } ?: 0.0
-        fun want(s: String) = (targets[s] ?: 0.0) * equity * cfg.risk.scale
+        val states = guards(targets)
+        saveGuards(states)
+        fun want(s: String) = if (states[s]?.out == true) 0.0 else (targets[s] ?: 0.0) * equity * cfg.risk.scale
         val ordered = symbols.sortedBy { if (abs(want(it)) < abs(value(it)) || want(it) * value(it) < 0) 0 else 1 }
         for (s in ordered) {
             if (halted != null) return false

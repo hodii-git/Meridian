@@ -21,6 +21,12 @@ class Fake : Exchange, Market {
         return (TODAY - count until TODAY).associateWith { d -> DayBar(200.0 + (d - TODAY + count) * (k - 29.5) * 0.02 + (d % 3), 1e6 + k * 37 % 60, buyers = 0.4 + (k * 17 % 60) * 0.003) }
     }
     override fun dailyFunding(symbol: String, fromDay: Long) = (fromDay until TODAY).associateWith { (coins.indexOf(symbol) * 23 % 60) * 1e-6 }
+    /** Coins whose 2 hour price has crashed (longs) since the steady candles before. */
+    var crash = emptyMap<String, Double>()
+    override fun recent(symbol: String, count: Int): List<Candle> = (count downTo 1).map { i ->
+        val p = if (i <= 6) crash[symbol] ?: 100.0 else 100.0
+        Candle(time - i * BAR, p, p * 1.01, p * 0.99, p, time - (i - 1) * BAR - 1)
+    }
     override fun price(symbol: String) = 100.0
     override fun equity() = equity
     override fun positions() = pos.values.toList()
@@ -73,6 +79,18 @@ fun main() {
         check(kotlin.math.abs(kept.getValue("S100")) > kotlin.math.abs(kept.getValue("S66")))
         check(kept.values.all { kotlin.math.abs(it) <= 0.15 })
         check(kotlin.math.abs(kept.values.sumOf { kotlin.math.abs(it) } - all.values.sumOf { kotlin.math.abs(it) }) < 1e-9)
+    }
+    t("safety net closes a crashed coin and reopens it on recovery") {
+        val x = Fake(); val s = Mem(); val e = engine(x, s); e.cycle()
+        val long = x.pos.values.first { it.amount > 0 }.symbol
+        val others = x.pos.keys - long
+        x.crash = mapOf(long to 60.0); x.time += BAR; e.cycle()
+        check(long !in x.pos && x.pos.keys == others)
+        x.time += 600_000; e.cycle(); check(long !in x.pos)
+        x.crash = mapOf(long to 100.0); x.time += 6 * BAR; e.cycle()
+        check(long !in x.pos) // back to flat is not yet a turn upwards
+        x.crash = mapOf(long to 110.0); x.time += 6 * BAR; e.cycle()
+        check(x.pos[long]!!.amount > 0)
     }
     t("a lost reply does not double a position") {
         val x = Fake().apply { loseReply = true }; val e = engine(x); e.cycle()

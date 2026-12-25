@@ -126,6 +126,11 @@ class Binance(private val key: String, private val secret: String, testnet: Bool
     override fun dailyFunding(symbol: String, fromDay: Long): Map<Long, Double> =
         funding(symbol, fromDay * DAY, now()).groupBy { it.first / DAY }.mapValues { d -> d.value.sumOf { it.second } }
 
+    override fun recent(symbol: String, count: Int): List<Candle> {
+        val t = now()
+        return klines(symbol, "2h", count + 1, null).filter { it.closeTime < t }
+    }
+
     override fun price(symbol: String) = call("GET", "/fapi/v1/ticker/price", listOf("symbol" to symbol)).obj()["price"].num()
 
     override fun equity() = call("GET", "/fapi/v3/account", signed = true).obj()["totalMarginBalance"].num()

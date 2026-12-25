@@ -387,7 +387,7 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
       h("p", { class: "small muted" }, b.live ? "Orders spend real funds." : "This strategy has only been set up for testnet. Practise here first."),
       btn(b.live ? "Switch to testnet" : "Switch to live", "btn", function () {
         if (b.running) { msg = "Stop the bot first."; render(); window.scrollTo(0, 0); return; }
-        if (!b.live) return ask({ title: "Trade real money?", body: "This strategy has no per-coin stops. May to August 2026 all lost in testing. You can lose this money.", word: "LIVE", yes: "Go live", danger: true, onyes: function (w) { call("mode", { live: true, confirm: w }).then(switched, fail); } });
+        if (!b.live) return ask({ title: "Trade real money?", body: "This strategy places no stop orders on Binance. May to August 2026 all lost in testing. You can lose this money.", word: "LIVE", yes: "Go live", danger: true, onyes: function (w) { call("mode", { live: true, confirm: w }).then(switched, fail); } });
         call("mode", { live: false }).then(switched, fail);
       })]));
     var saveAll = function () {
