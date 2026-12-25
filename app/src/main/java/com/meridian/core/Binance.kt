@@ -10,11 +10,6 @@ import javax.crypto.spec.SecretKeySpec
 
 class ApiException(val code: Int, message: String) : Exception("Binance $code: $message")
 
-data class Candle(val openTime: Long, val open: Double, val high: Double, val low: Double, val close: Double, val closeTime: Long,
-    val quoteVolume: Double = 0.0, val trades: Double = 0.0, val takerBuy: Double = 0.0)
-
-enum class Side(val sign: Int) { LONG(1), SHORT(-1) }
-
 data class Filters(val tick: BigDecimal, val step: BigDecimal, val minQty: Double, val minNotional: Double)
 data class Position(val symbol: String, val amount: Double, val entry: Double, val mark: Double)
 data class Stop(val id: String, val side: Side, val trigger: Double)
@@ -22,6 +17,7 @@ data class Stop(val id: String, val side: Side, val trigger: Double)
 /** The engine talks to this, so it can be tested against a fake exchange. */
 interface Exchange {
     fun now(): Long
+    fun candles(symbol: String, interval: String, limit: Int): List<Candle>
     fun price(symbol: String): Double
     fun equity(): Double
     fun positions(): List<Position>
@@ -30,9 +26,7 @@ interface Exchange {
     fun market(symbol: String, buy: Boolean, qty: String, reduceOnly: Boolean)
     fun stops(symbol: String): List<Stop>
     fun placeStop(symbol: String, positionSide: Side, qty: String, trigger: String)
-    fun placeTarget(symbol: String, positionSide: Side, qty: String, trigger: String)
-    fun hasTarget(symbol: String): Boolean
-    fun liquidation(symbol: String): Double?
+    fun cancelStop(id: String)
     fun cancelAll(symbol: String)
 }
 
@@ -45,7 +39,7 @@ fun sign(secret: String, payload: String): String {
     return mac.doFinal(payload.toByteArray()).joinToString("") { "%02x".format(it) }
 }
 
-class Binance(private val key: String, private val secret: String, testnet: Boolean) : Exchange, Market {
+class Binance(private val key: String, private val secret: String, testnet: Boolean) : Exchange {
     private val base = if (testnet) "https://demo-fapi.binance.com" else "https://fapi.binance.com"
     private var offset: Long? = null
     private var info: Map<String, Filters>? = null
@@ -87,49 +81,34 @@ class Binance(private val key: String, private val secret: String, testnet: Bool
     private fun klines(symbol: String, interval: String, limit: Int, end: Long?): List<Candle> {
         val q = mutableListOf("symbol" to symbol, "interval" to interval, "limit" to "$limit")
         if (end != null) q += "endTime" to "$end"
-        return call("GET", "/fapi/v1/klines", q).arr().map { candle(it.arr()) }
+        return call("GET", "/fapi/v1/klines", q).arr().map { val a = it.arr()
+            Candle(a[0].num().toLong(), a[1].num(), a[2].num(), a[3].num(), a[4].num(), a[6].num().toLong()) }
     }
 
-    /** Candles opening in [start, end], for backtests. */
-    fun range(symbol: String, interval: String, start: Long, end: Long, limit: Int): List<Candle> =
-        call("GET", "/fapi/v1/klines", listOf("symbol" to symbol, "interval" to interval, "startTime" to "$start",
-            "endTime" to "$end", "limit" to "$limit")).arr().map { candle(it.arr()) }
+    /** Closed candles only. */
+    override fun candles(symbol: String, interval: String, limit: Int) = klines(symbol, interval, limit, null).filter { it.closeTime < now() }
 
-    /** Funding time to rate. */
-    /** Binance returns at most 1000 rates at a time, oldest first, so longer spans are paged. */
-    fun funding(symbol: String, start: Long, end: Long): List<Pair<Long, Double>> {
-        val all = ArrayList<Pair<Long, Double>>()
-        var from = start
-        while (from <= end) {
-            val page = call("GET", "/fapi/v1/fundingRate", listOf("symbol" to symbol, "startTime" to "$from", "endTime" to "$end", "limit" to "1000"))
-                .arr().map { it.obj() }.map { it["fundingTime"].num().toLong() to it["fundingRate"].num() }
-            all.addAll(page)
-            if (page.size < 1000) break
-            from = page.last().first + 1
+    /** Paged history for backtests, oldest first. */
+    fun history(symbol: String, interval: String, total: Int, progress: (Int) -> Unit = {}): List<Candle> {
+        val all = ArrayList<Candle>()
+        var end: Long? = null
+        while (all.size < total) {
+            val page = klines(symbol, interval, 1500, end)
+            if (page.isEmpty()) break
+            all.addAll(0, page)
+            progress(minOf(all.size, total))
+            end = page.first().openTime - 1
+            if (page.size < 1500) break
         }
-        return all
+        return all.filter { it.closeTime < now() }.takeLast(total)
     }
 
-    private fun candle(a: List<Any?>) = Candle(a[0].num().toLong(), a[1].num(), a[2].num(), a[3].num(), a[4].num(),
-        a[6].num().toLong(), a[7].num(), a[8].num(), a[10].num())
-
-    override fun universe(): Set<String> = call("GET", "/fapi/v1/exchangeInfo").obj()["symbols"].arr().map { it.obj() }
-        .filter { it["contractType"] == "PERPETUAL" && it["quoteAsset"] == "USDT" && it["status"] == "TRADING" }
-        .map { it["symbol"] as String }.toSet()
-
-    override fun days(symbol: String, count: Int): Map<Long, DayBar> {
-        val t = now()
-        return klines(symbol, "1d", count + 1, null).filter { it.closeTime < t }
-            .associate { it.openTime / DAY to DayBar(it.close, it.quoteVolume, buyers = it.takerBuy / it.quoteVolume) }
-    }
-
-    override fun dailyFunding(symbol: String, fromDay: Long): Map<Long, Double> =
-        funding(symbol, fromDay * DAY, now()).groupBy { it.first / DAY }.mapValues { d -> d.value.sumOf { it.second } }
-
-    override fun recent(symbol: String, count: Int): List<Candle> {
-        val t = now()
-        return klines(symbol, "2h", count + 1, null).filter { it.closeTime < t }
-    }
+    /** Closed candles opening in [start, end], for backtests. */
+    fun range(symbol: String, interval: String, start: Long, end: Long): List<Candle> =
+        call("GET", "/fapi/v1/klines", listOf("symbol" to symbol, "interval" to interval, "startTime" to "$start",
+            "endTime" to "$end", "limit" to "500")).arr().map { val a = it.arr()
+            Candle(a[0].num().toLong(), a[1].num(), a[2].num(), a[3].num(), a[4].num(), a[6].num().toLong()) }
+            .filter { it.closeTime < now() }
 
     override fun price(symbol: String) = call("GET", "/fapi/v1/ticker/price", listOf("symbol" to symbol)).obj()["price"].num()
 
@@ -179,17 +158,7 @@ class Binance(private val key: String, private val secret: String, testnet: Bool
             "triggerPrice" to trigger, "quantity" to qty, "reduceOnly" to "true", "workingType" to "MARK_PRICE"), true)
     }
 
-    override fun placeTarget(symbol: String, positionSide: Side, qty: String, trigger: String) {
-        call("POST", "/fapi/v1/algoOrder", listOf("algoType" to "CONDITIONAL", "symbol" to symbol,
-            "side" to if (positionSide == Side.LONG) "SELL" else "BUY", "type" to "TAKE_PROFIT_MARKET",
-            "triggerPrice" to trigger, "quantity" to qty, "reduceOnly" to "true", "workingType" to "MARK_PRICE"), true)
-    }
-
-    override fun hasTarget(symbol: String) = call("GET", "/fapi/v1/openAlgoOrders", listOf("symbol" to symbol), true).arr()
-        .any { it.obj()["orderType"] == "TAKE_PROFIT_MARKET" }
-
-    override fun liquidation(symbol: String): Double? = positionDetails().firstOrNull { it["symbol"] == symbol }
-        ?.get("liquidationPrice")?.num()?.takeIf { it > 0 }
+    override fun cancelStop(id: String) { call("DELETE", "/fapi/v1/algoOrder", listOf("algoId" to id), true) }
 
     override fun cancelAll(symbol: String) {
         call("DELETE", "/fapi/v1/algoOpenOrders", listOf("symbol" to symbol), true)

@@ -90,9 +90,9 @@ class MainActivity : Activity() {
             "bot" -> return botState()
             "snapshot" -> return snapshot()
             "history" -> return history()
-            "market" -> return market()
             "start" -> {
                 require(settings.store.get("key_${if (settings.live) "live" else "test"}") != null) { "Save your API key on the Bot tab first" }
+                if (settings.live) require(settings.passed()) { "Live mode is locked until a 3 year backtest ending today passes. Testnet does not need a pass." }
                 send("START")
             }
             "stop" -> send("STOP")
@@ -107,7 +107,7 @@ class MainActivity : Activity() {
                 client = null
             }
             "trend" -> return liveMarket()
-            "btSave" -> settings.store.put("bt", a.toString())
+            "btSave" -> settings.store.put("bt16", a.toString())
             "btStart" -> {
                 WorkService.begin(this)
                 try { backtests.start(a) } catch (e: Exception) { WorkService.end(); throw e }
@@ -132,22 +132,25 @@ class MainActivity : Activity() {
 
     private val public = Binance("", "", testnet = false)
 
-    /** Prices of the chosen symbols, with what the strategy last decided for each. */
+    /** What the strategy sees right now, whether or not the bot is running. */
     private fun liveMarket(): JSONObject {
-        val targets = (settings.state().get("targets") ?: "").split(";").filter { it.isNotEmpty() }
-            .associate { it.substringBefore(',') to it.substringAfter(',').toDouble() }
-        val scores = scores()
         val rows = JSONArray()
-        for (symbol in settings.symbols) {
+        val bear = runCatching { Trend.downtrend(public.candles(Trend.MARKET, "1d", 500)) }.getOrDefault(emptySet())
+        val symbols = settings.symbols
+        for (symbol in symbols) {
             val row = JSONObject().put("symbol", symbol)
             try {
-                val now = System.currentTimeMillis()
-                row.put("price", public.price(symbol)).put("weight", (targets[symbol] ?: 0.0) * settings.risk.scale * 100)
-                    .put("closes", (now / DAY + 1) * DAY).put("confidence", scores[symbol] ?: 0)
+                val candles = public.candles(symbol, "1d", 500)
+                require(candles.size > Trend.WARMUP) { "Not enough history" }
+                val trend = Trend(candles, bear)
+                val i = candles.lastIndex
+                row.put("price", public.price(symbol)).put("strength", trend.strength[i]).put("trigger", trend.trigger[i])
+                    .put("weight", settings.risk.weight(trend.strength[i], trend.vol[i], symbols.size) * 100)
+                    .put("stop", trend.stop[i]).put("closes", candles[i].closeTime + Trend.DAY)
             } catch (e: Exception) { row.put("error", e.message ?: "No data") }
             rows.put(row)
         }
-        return JSONObject().put("rows", rows)
+        return JSONObject().put("rows", rows).put("at", System.currentTimeMillis())
     }
 
     private fun hash(password: String, salt: ByteArray): ByteArray =
@@ -183,8 +186,9 @@ class MainActivity : Activity() {
     private fun botState(): JSONObject {
         val mode = if (settings.live) "live" else "test"
         return JSONObject().put("live", settings.live).put("running", settings.running)
-            .put("bt", settings.store.get("bt")?.let { JSONObject(it) } ?: JSONObject.NULL).put("symbolText", settings.symbols.joinToString(","))
-            .put("risk", settings.store.get("size12") ?: "95").put("lev", settings.store.get("lev12") ?: "1")
+            .put("bt", settings.store.get("bt16")?.let { JSONObject(it) } ?: JSONObject.NULL).put("symbolText", settings.symbols.joinToString(","))
+            .put("risk", settings.store.get("risk") ?: "0.5").put("lev", settings.store.get("lev") ?: "2")
+            .put("result", settings.store.get("result16")?.let { JSONObject(it) } ?: JSONObject.NULL).put("passed", settings.passed())
             .put("status", if (settings.running) settings.store.get("status") ?: "Starting" else "The bot is stopped")
             .put("hasKey", settings.store.get("key_$mode") != null).put("log", settings.store.get("log") ?: "")
     }
@@ -219,26 +223,12 @@ class MainActivity : Activity() {
             .put("lossLimit", settings.risk.maxDrawdown * 100).put("at", System.currentTimeMillis())
     }
 
-    private fun scores() = (settings.state().get("confidence") ?: "").split(";").filter { it.isNotEmpty() }
-        .associate { it.substringBefore(',') to it.substringAfter(',').toInt() }
-
-    /** The result of the bot's latest scan. */
-    private fun market(): JSONObject {
-        val state = settings.state()
-        val rows = JSONArray()
-        val scores = scores()
-        (state.get("targets") ?: "").split(";").filter { it.isNotEmpty() }
-            .map { it.substringBefore(',') to it.substringAfter(',').toDouble() }.sortedByDescending { it.second }
-            .forEach { rows.put(JSONObject().put("symbol", it.first).put("weight", it.second * settings.risk.scale * 100).put("confidence", scores[it.first] ?: 0)) }
-        return JSONObject().put("rows", rows).put("at", state.get("signalsAt")?.toLong() ?: 0L)
-    }
-
     private fun history(): JSONObject {
         val api = api()
         val since = api.now() - 7 * 86_400_000L + 60_000
         val income = api.income(since)
         fun total(type: String) = income.filter { it["incomeType"] == type && (it["asset"] == "USDT" || it["asset"] == "USDC") }.sumOf { it["income"].num() }
-        val symbols = (income.mapNotNull { (it["symbol"] as? String)?.takeIf { s -> s.isNotEmpty() } }).distinct().take(20)
+        val symbols = (settings.symbols + income.mapNotNull { (it["symbol"] as? String)?.takeIf { s -> s.isNotEmpty() } }).distinct().take(20)
         val trades = JSONArray()
         symbols.flatMap { api.userTrades(it) }.filter { it["time"].num() >= since }.sortedByDescending { it["time"].num() }.take(200).forEach {
             trades.put(JSONObject().put("symbol", it["symbol"]).put("side", it["side"]).put("qty", it["qty"].num())
@@ -249,16 +239,16 @@ class MainActivity : Activity() {
 
     private fun save(a: JSONObject) {
         requireStopped()
-        val size = a.getString("risk").toDouble()
-        val lev = a.getString("lev").toInt()
-        Risk(scale = size / 100, leverage = lev) // validates
+        val r = a.getString("risk").toDouble()
+        val l = a.getString("lev").toDouble()
+        Risk(riskPerTrade = r / 100, maxLeverage = l) // validates
         val symbols = a.getString("symbols").trim()
         require(symbols.isNotEmpty()) { "Enter at least one symbol" }
         val key = a.getString("key").trim()
         val secret = a.getString("secret").trim()
         if (key.isNotEmpty() || secret.isNotEmpty()) { require(key.isNotEmpty() && secret.isNotEmpty()) { "Enter both key and secret" }; settings.saveKeys(key, secret); client = null }
-        settings.store.put("size12", "$size")
-        settings.store.put("lev12", "$lev")
+        settings.store.put("risk", "$r")
+        settings.store.put("lev", "$l")
         settings.store.put("symbols10", symbols)
     }
 }

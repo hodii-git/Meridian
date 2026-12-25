@@ -42,11 +42,8 @@ class WorkService : Service() {
         @Volatile private var jobs = 0
         private lateinit var app: Context
         private var shared: Backtests? = null
-        @Volatile var testing = false
-        @Volatile var progress = ""
-        @Volatile var percent = 0
 
-        fun cache(context: Context) = CandleCache(File(context.filesDir, "history"))
+        fun cache(context: Context) = CandleCache(File(context.filesDir, "history6"))
 
         @Synchronized
         fun backtests(context: Context): Backtests {

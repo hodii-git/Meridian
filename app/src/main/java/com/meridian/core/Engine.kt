@@ -2,204 +2,163 @@ package com.meridian.core
 
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sign
 
 interface Store {
     fun get(key: String): String?
     fun put(key: String, value: String?)
 }
 
-data class Config(val risk: Risk = Risk())
+val DEFAULT_SYMBOLS = listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "TRXUSDT", "DOGEUSDT", "ZECUSDT", "ADAUSDT", "BCHUSDT")
 
-/** Public market data. Signals always come from the real market, also when orders go to testnet. */
-interface Market {
-    fun now(): Long
-    /** Tradable USDT perpetuals. */
-    fun universe(): Set<String>
-    /** Finished UTC days, keyed by day number. */
-    fun days(symbol: String, count: Int): Map<Long, DayBar>
-    /** Funding rates summed per day number. */
-    fun dailyFunding(symbol: String, fromDay: Long): Map<Long, Double>
-    /** Finished 2 hour candles, oldest first. */
-    fun recent(symbol: String, count: Int): List<Candle>
-}
+data class Config(
+    val symbols: List<String> = DEFAULT_SYMBOLS,
+    val risk: Risk = Risk(),
+)
 
 /**
- * Rebalances once a day to the strategy's long and short weights.
- * The bot manages ONLY positions it opened itself; anything else on the account is left alone.
- * Between rebalances the safety net (see Guard) watches each coin; the drawdown halt covers the whole account.
- * No stop orders rest on the exchange, so both work only while the bot is running.
+ * The exchange is the source of truth. Every cycle reconciles from it, so a restart, crash or lost
+ * reply cannot leave the bot with a wrong picture. Invariant: no open position without a stop.
+ * The engine manages ANY position on its configured symbols.
  */
-class Engine(
-    private val ex: Exchange, private val market: Market,
-    private val store: Store, private val cfg: Config, private val log: (String) -> Unit,
-    private val pause: (Long) -> Unit = { Thread.sleep(it) },
-) {
-    val halted: String? get() = store.get("halted")
+class Engine(private val ex: Exchange, private val store: Store, private val cfg: Config, private val log: (String) -> Unit) {
+    private val prepared = HashSet<String>()
+    private val cache = HashMap<String, List<Candle>>()
 
-    private fun book(): MutableSet<String> = (store.get("book") ?: "").split(",").filter { it.isNotEmpty() }.toMutableSet()
-    private fun save(b: Set<String>) = store.put("book", b.joinToString(","))
+    val halted: String? get() = store.get("halted")
 
     @Synchronized
     fun cycle(): String {
         val equity = ex.equity()
-        val day = ex.now() / DAY
-        if (store.get("day") != "$day") { store.put("day", "$day"); store.put("dayStart", "$equity") }
+        val day = (ex.now() / 86_400_000).toString()
+        if (store.get("day") != day) { store.put("day", day); store.put("dayStart", "$equity") }
         val peak = max(store.get("peak")?.toDouble() ?: equity, equity)
         store.put("peak", "$peak")
         val dayStart = store.get("dayStart")?.toDouble() ?: equity
-        cfg.risk.breach(equity, peak)?.let { if (halted == null) { log(it); kill(it) } }
+        cfg.risk.breach(equity, dayStart, peak)?.let { if (halted == null) { log(it); kill(it) } }
+        // While halted, keep retrying the flatten until nothing is left open
         halted?.let { flatten(); return "HALTED: $it | equity %.2f".format(equity) }
 
-        val retryDue = ex.now() - (store.get("tried")?.toLong() ?: 0L) >= RETRY
-        // A few minutes after midnight, so the last daily candle is final
-        // The safety net first looks at the candle that closed, on the positions that were open during it
-        watch(day, equity)
-        if (store.get("done") != "$day" && ex.now() % DAY >= SETTLE && retryDue) {
-            store.put("tried", "${ex.now()}")
-            val targets = targets(day - 1)
-            if (targets != null && rebalance(targets, equity)) store.put("done", "$day")
-            watch(day, equity)
+        for (symbol in cfg.symbols) {
+            try { manage(symbol, equity) }
+            catch (e: Exception) { log("$symbol: ${e.message}") }
         }
-        return "Running | equity %.2f | today %+.2f%% | positions %d".format(equity, (equity / dayStart - 1) * 100, book().size)
+        return "Running | equity %.2f | today %+.2f%% | open %d".format(equity, (equity / dayStart - 1) * 100, ex.positions().size)
     }
 
-    private fun guards(): MutableMap<String, Guard.State> = (store.get("guard") ?: "").split(";").filter { it.isNotEmpty() }
-        .associateTo(HashMap()) { line ->
-            val p = line.split(",")
-            p[0] to Guard.State(p[1].toInt(), p[2].toDouble(), p[3].toDouble(), p[4].toBoolean(), p[5].toLong())
-        }
-
-    private fun saveGuards(g: Map<String, Guard.State>) = store.put("guard",
-        g.entries.joinToString(";") { (s, v) -> "$s,${v.side},${v.peak},${v.entry},${v.out},${v.bar}" })
-
-    /** Starts afresh every coin that is new or has changed side; forgets coins no longer wanted. */
-    private fun guards(targets: Map<String, Double>): MutableMap<String, Guard.State> {
-        val old = guards()
-        return targets.filterValues { it != 0.0 }.entries.associateTo(HashMap()) { (s, w) ->
-            val side = if (w > 0) 1 else -1
-            s to (old[s]?.takeIf { it.side == side } ?: Guard.State(side))
-        }
-    }
-
-    /** Runs the safety net: closes coins that reversed badly and reopens those that recovered. */
-    private fun watch(day: Long, equity: Double) {
-        if (store.get("targetDay65") != "${day - 1}" && store.get("targetDay65") != "${day - 2}") return
-        val targets = decode(store.get("targets"))
-        val states = guards(targets)
-        val bar = (ex.now() - SETTLE) / BAR
-        for ((s, state) in states.entries.toList()) {
-            if (halted != null) break
-            try {
-                var next = state
-                if (state.bar != bar) {
-                    next = Guard.step(state, market.recent(s, Guard.CANDLES)).copy(bar = bar)
-                    pause(60)
-                }
-                if (next.out && s in book()) {
-                    if (!state.out) log("$s: safety exit, price reversed")
-                    move(s, 0.0)
-                } else if (state.out && !next.out && ex.positions().none { it.symbol == s && s !in book() }) {
-                    log("$s: recovered, reopening")
-                    // Stays marked out until the order goes through, so a failure is tried again
-                    states[s] = state
-                    saveGuards(states)
-                    move(s, targets.getValue(s) * equity * cfg.risk.scale)
-                }
-                states[s] = next
-            } catch (e: Exception) {
-                log("$s: ${e.message}")
-                if (e is ApiException && (e.code == 429 || e.code == 418 || e.code == -1003)) break
+    private fun manage(symbol: String, equity: Double) {
+        if (symbol !in prepared) {
+            // Do not change margin settings under an existing position
+            if (ex.positions().none { it.symbol == symbol }) {
+                ex.prepare(symbol, kotlin.math.ceil(cfg.risk.maxLeverage).toInt())
+                prepared.add(symbol)
             }
-            saveGuards(states)
         }
-        saveGuards(states)
+        val trend = trend(symbol) ?: return
+        val i = trend.candles.lastIndex
+        val day = "${trend.candles[i].closeTime}"
+        if (store.get("$symbol.day") != day) rebalance(symbol, trend, i, equity, day)
+        val pos = ex.positions().firstOrNull { it.symbol == symbol }
+        if (pos != null) protect(symbol, pos, trend.stop[i], trend.strength[i])
+        else if (ex.stops(symbol).isNotEmpty()) ex.cancelAll(symbol) // leftovers
     }
 
-    /** Weights decided on the close of [day], cached so a retry does not reload the market. */
-    private fun targets(day: Long): Map<String, Double>? {
-        if (store.get("targetDay65") == "$day") return decode(store.get("targets"))
-        val symbols = market.universe().filter(Strategy::tradable)
-        val data = HashMap<String, Map<Long, DayBar>>()
-        var failed = 0
-        for (s in symbols) {
-            try { data[s] = market.days(s, Strategy.HISTORY); pause(60) }
-            catch (e: ApiException) { if (e.code == 429 || e.code == 418 || e.code == -1003) throw e; failed++ }
-            catch (e: Exception) { failed++ }
-        }
-        // A thin load would rank the wrong coins
-        if (failed > symbols.size / 10 || data.values.none { day in it }) { log("Rebalance delayed: market data incomplete"); return null }
-        for (s in Strategy.fundingNeeded(data, day)) {
-            val funding = market.dailyFunding(s, day - Strategy.FUNDING_DAYS)
-            data[s] = data.getValue(s).mapValues { (d, b) -> b.copy(funding = funding[d] ?: 0.0) }
-            pause(700) // Binance limits funding history requests
-        }
-        val confidence = HashMap<String, Int>()
-        val targets = Strategy.weights(data, day, confidence = confidence)
-        store.put("confidence", confidence.entries.joinToString(";") { "${it.key},${it.value}" })
-        store.put("targets", targets.entries.joinToString(";") { "${it.key},${it.value}" })
-        store.put("targetDay65", "$day")
-        store.put("signalsAt", "${market.now()}")
-        return targets
+    /** Daily candles only change once a day, so they are fetched once a day. */
+    private fun candles(symbol: String): List<Candle> {
+        val old = cache[symbol]
+        if (old != null && ex.now() < old.last().closeTime + Trend.DAY) return old
+        return ex.candles(symbol, "1d", 500).also { if (it.isNotEmpty()) cache[symbol] = it }
     }
 
-    private fun decode(s: String?) = (s ?: "").split(";").filter { it.isNotEmpty() }
-        .associate { it.substringBefore(',') to it.substringAfter(',').toDouble() }
-
-    /** Reductions go first to free margin. Returns false if anything should be retried. */
-    private fun rebalance(targets: Map<String, Double>, equity: Double): Boolean {
-        var ok = true
-        val held = ex.positions().associateBy { it.symbol }
-        val ours = book()
-        val symbols = (ours + targets.keys).filter { it in ours || it !in held }
-        fun value(s: String) = held[s]?.let { it.amount * it.mark } ?: 0.0
-        val states = guards(targets)
-        saveGuards(states)
-        fun want(s: String) = if (states[s]?.out == true) 0.0 else (targets[s] ?: 0.0) * equity * cfg.risk.scale
-        val ordered = symbols.sortedBy { if (abs(want(it)) < abs(value(it)) || want(it) * value(it) < 0) 0 else 1 }
-        for (s in ordered) {
-            if (halted != null) return false
-            try { move(s, want(s)) } catch (e: Exception) { ok = false; log("$s: ${e.message}") }
-        }
-        if (ok) log("Rebalanced to ${targets.count { it.value > 0 }} longs and ${targets.count { it.value < 0 }} shorts")
-        return ok
+    private fun trend(symbol: String): Trend? {
+        val own = candles(symbol)
+        if (own.size <= Trend.WARMUP) { log("$symbol: not enough history"); return null }
+        return Trend(own, Trend.downtrend(candles(Trend.MARKET)))
     }
 
-    private fun position(symbol: String) = ex.positions().firstOrNull { it.symbol == symbol }
-
-    private fun move(symbol: String, target: Double) {
-        var pos = position(symbol)
-        if (pos != null && (target == 0.0 || pos.amount * target < 0)) { close(symbol, pos); pos = null }
-        if (target == 0.0) { save(book().apply { remove(symbol) }); return }
-        // Testnet does not list every real coin
-        val f = try { ex.filters(symbol) } catch (e: IllegalStateException) { log("$symbol: not on this exchange, skipped"); return }
+    /** Once per daily close: move the position to its target. */
+    private fun rebalance(symbol: String, trend: Trend, i: Int, equity: Double, day: String) {
         val price = ex.price(symbol)
-        val change = abs(target) - abs(pos?.amount ?: 0.0) * price
-        val qtyText = floorTo(abs(change) / price, f.step)
+        var pos = ex.positions().firstOrNull { it.symbol == symbol }
+        var held = pos?.amount ?: 0.0
+        val exposure = ex.positions().filter { it.symbol != symbol }.sumOf { abs(it.amount) * it.mark }
+        val room = max(0.0, equity * cfg.risk.maxLeverage - exposure)
+        val weight = cfg.risk.weight(trend.strength[i], trend.vol[i], cfg.symbols.size)
+        var target = sign(weight) * min(abs(weight) * equity, room) / price
+        val stop = trend.stop[i]
+        if ((target > 0 && price <= stop) || (target < 0 && price >= stop)) target = 0.0
+        // Reducing is always allowed. Adding only soon after the close, as the backtest does.
+        val adding = target != 0.0 && (held * target <= 0 || abs(target) > abs(held))
+        if (adding && ex.now() - trend.candles[i].closeTime > ADD_WINDOW) target = if (held * target > 0) held else 0.0
+        if (!cfg.risk.worthTrading(held, target)) { store.put("$symbol.day", day); return }
+
+        // Out first when the direction ends or flips. Marked only on success, so a failed exit is retried.
+        if (pos != null && held * target <= 0) {
+            close(symbol, pos)
+            log("$symbol: closed, trend ended")
+            held = 0.0
+        }
+        if (target == 0.0) { store.put("$symbol.day", day); return }
+
+        val f = ex.filters(symbol)
+        val grow = abs(target) > abs(held)
+        val buy = target > held
+        val qtyText = floorTo(abs(target - held), f.step)
         val qty = qtyText.toDouble()
-        val reduce = change < 0
-        // Too small to trade: leave as is. Reducing orders have no minimum value.
-        if (qty < f.minQty || (!reduce && qty * price < f.minNotional)) return
-        if (!reduce) ex.prepare(symbol, cfg.risk.leverage)
-        // Recorded BEFORE sending, so a lost reply still leaves the position managed
-        save(book().apply { add(symbol) })
-        ex.market(symbol, (target > 0) != reduce, qtyText, reduce)
-        val score = (store.get("confidence") ?: "").split(";").firstOrNull { it.substringBefore(',') == symbol }?.substringAfter(',')
-        log("$symbol: ${if (reduce) "reduced" else if (target > 0) "bought" else "shorted"} $qtyText" + (score?.let { " (confidence $it)" } ?: ""))
+        // Recorded BEFORE sending, so a timeout can never cause a second order
+        store.put("$symbol.day", day)
+        if (qty < f.minQty || (grow && qty * price < f.minNotional)) {
+            if (grow) log("$symbol: position of %.0f USDT is under Binance's minimum, skipped".format(qty * price))
+            return
+        }
+        var failure: Exception? = null
+        try { ex.market(symbol, buy, qtyText, !grow) } catch (e: Exception) { failure = e }
+        log("$symbol: ${if (buy) "bought" else "sold"} $qtyText" + (failure?.let { " (reply lost or rejected: ${it.message})" } ?: ""))
+        store.put("$symbol.stop", null) // size changed, so the stop must be replaced
+    }
+
+    private fun protect(symbol: String, pos: Position, level: Double, strength: Double) {
+        val side = if (pos.amount > 0) Side.LONG else Side.SHORT
+        val f = ex.filters(symbol)
+        val all = ex.stops(symbol)
+        val mine = all.filter { it.side == side }.map { it.trigger }
+        val current = if (side == Side.LONG) mine.maxOrNull() else mine.minOrNull()
+        // A position the trend does not back (opened by hand) still gets a stop
+        val wantedRaw = if (level > 0 && strength * side.sign > 0) level else current ?: (pos.entry * (1 - side.sign * 0.1))
+        val wanted = floorTo(wantedRaw, f.tick)
+        val qty = floorTo(abs(pos.amount), f.step)
+        val tag = "$qty@$wanted"
+        if (current != null && store.get("$symbol.stop") == tag) return
+
+        if ((pos.mark - wanted.toDouble()) * side.sign <= 0) { log("$symbol: price is past the stop, closing"); close(symbol, pos); return }
+        try {
+            // New stop goes on before the old one comes off
+            ex.placeStop(symbol, side, qty, wanted)
+            log("$symbol: stop set at $wanted")
+        } catch (e: Exception) {
+            log("$symbol: stop rejected (${e.message})")
+            if (ex.stops(symbol).none { it.side == side }) { log("$symbol: unprotected, closing"); close(symbol, pos) }
+            return
+        }
+        all.forEach { ex.cancelStop(it.id) }
+        store.put("$symbol.stop", tag)
     }
 
     private fun close(symbol: String, pos: Position) {
         ex.market(symbol, pos.amount < 0, floorTo(abs(pos.amount), ex.filters(symbol).step), true)
-        log("$symbol: closed")
+        ex.cancelAll(symbol)
     }
 
+    /** Manual close of one position from the app. */
     @Synchronized
     fun closeSymbol(symbol: String) {
-        position(symbol)?.let { close(symbol, it) }
-        ex.cancelAll(symbol)
-        save(book().apply { remove(symbol) })
+        val pos = ex.positions().firstOrNull { it.symbol == symbol } ?: return
+        close(symbol, pos)
+        log("$symbol: closed by you")
     }
 
-    /** Emergency stop: halt first, then close everything the bot opened. */
+    /** Emergency stop: halt first, then close everything on the configured symbols. */
     @Synchronized
     fun kill(reason: String = "Kill switch") {
         store.put("halted", reason)
@@ -207,21 +166,20 @@ class Engine(
     }
 
     private fun flatten() {
-        for (symbol in book()) {
-            try { closeSymbol(symbol) }
-            catch (e: Exception) { log("$symbol: CLOSE FAILED, check Binance now. ${e.message}") }
+        for (symbol in cfg.symbols) {
+            try {
+                val pos = ex.positions().firstOrNull { it.symbol == symbol }
+                if (pos != null) { close(symbol, pos); log("$symbol: closed") }
+                else if (ex.stops(symbol).isNotEmpty()) ex.cancelAll(symbol)
+            } catch (e: Exception) { log("$symbol: CLOSE FAILED, check Binance now. ${e.message}") }
         }
     }
 
     fun resume() {
         store.put("halted", null)
         store.put("peak", null)
-        store.put("done", null)
-        store.put("tried", null)
+        store.put("day", null)
     }
 
-    companion object {
-        const val SETTLE = 2 * 60_000L
-        const val RETRY = 5 * 60_000L
-    }
+    private companion object { const val ADD_WINDOW = 6 * 3_600_000L }
 }

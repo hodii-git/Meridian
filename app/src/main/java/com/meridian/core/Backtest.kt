@@ -1,131 +1,148 @@
 package com.meridian.core
 
-import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
-interface History {
-    fun universe(): Set<String>
-    /** Daily candles opening in [start, end]. */
-    fun daily(symbol: String, start: Long, end: Long): List<Candle>
-    fun funding(symbol: String, start: Long, end: Long): List<Pair<Long, Double>>
+data class Costs(val fee: Double = 0.0005, val slippage: Double = 0.0005, val fundingPer8h: Double = 0.0001)
+
+/** One holding period in one coin, from flat to flat. */
+data class Trade(val symbol: String, val time: Long, val pnl: Double)
+
+data class Report(
+    val returnPct: Double, val maxDrawdownPct: Double, val trades: List<Trade>,
+    /** Return over the latest 365 days alone. */
+    val lastYearPct: Double, val days: Int,
+) {
+    val winRate get() = if (trades.isEmpty()) 0.0 else trades.count { it.pnl > 0 } * 100.0 / trades.size
+    val profitFactor: Double get() {
+        val win = trades.filter { it.pnl > 0 }.sumOf { it.pnl }
+        val loss = -trades.filter { it.pnl < 0 }.sumOf { it.pnl }
+        return if (loss == 0.0) (if (win > 0) 99.0 else 0.0) else win / loss
+    }
+    /** A minimum bar, not proof of an edge. */
+    val passes get() = failures.isEmpty()
+
+    /** Why it did not pass, in plain words. Empty when it did. */
+    val failures get() = listOfNotNull(
+        "only ${trades.size} trades (needs 30)".takeIf { trades.size < 30 },
+        "lost money".takeIf { returnPct <= 0 },
+        "lost %.1f%% in the last year".format(-lastYearPct).takeIf { returnPct > 0 && lastYearPct <= 0 },
+        "profit factor %.2f (needs 1.20)".format(profitFactor).takeIf { profitFactor < 1.2 },
+        "drawdown %.0f%% (limit 15%%)".format(maxDrawdownPct).takeIf { maxDrawdownPct >= 15 })
+
+    override fun toString() = "return %.1f%% | last year %.1f%% | max drawdown %.1f%% | %d trades | win %.0f%% | profit factor %.2f"
+        .format(returnPct, lastYearPct, maxDrawdownPct, trades.size, winRate, profitFactor)
 }
 
 data class Coin(val symbol: String, var pnl: Double = 0.0, var trades: Int = 0, var wins: Int = 0)
 
-data class Progress(val time: Long, val equity: Double, val open: Int, val drawdown: Double, val halted: Boolean,
-    val wallet: Double, val trades: Int, val wins: Int, val liquidations: Int, val coins: List<Coin>)
+/** Where the replay stands after one day. Coin pnl is in percent of the starting balance. */
+data class Progress(val time: Long, val equity: Double, val wallet: Double, val open: Int, val drawdown: Double,
+    val trades: Int, val wins: Int, val liquidations: Int, val coins: List<Coin>, val halted: String?)
 
-/**
- * Daily replay of Strategy.weights, accounted like meridian_momentum_backtest.py: decided on the close of day d,
- * held from the open of d+1 to the open of d+2, paying funding of d+1 and a cost on turnover.
- * Unlike the script it applies the bot's position size and drawdown halt, and liquidates isolated positions
- * (approximated from daily highs and lows). A trade runs from opening a coin until it is closed or flipped.
- */
-class Backtest(
-    private val history: History, private val risk: Risk, private val balance: Double,
-    private val cancelled: () -> Boolean, private val report: (Progress) -> Unit,
-    private val loading: (Int, String) -> Unit, private val cost: Double = 0.001,
-    private val halts: Boolean = true, private val event: (Long, String) -> Unit = { _, _ -> },
-) {
-    fun run(fromDay: Long, toDay: Long) {
-        val first = fromDay - Strategy.HISTORY
-        val symbols = history.universe().filter(Strategy::tradable)
-        val bars = HashMap<String, Map<Long, DayBar>>()
-        val prices = HashMap<String, Map<Long, Candle>>()
-        symbols.forEachIndexed { n, s ->
-            check(!cancelled()) { "Stopped" }
-            loading(n * 40 / symbols.size, "Prices: $s")
-            val c = history.daily(s, first * DAY, (toDay + 3) * DAY - 1)
-            if (c.isNotEmpty()) {
-                bars[s] = c.associate { it.openTime / DAY to DayBar(it.close, it.quoteVolume, buyers = it.takerBuy / it.quoteVolume) }
-                prices[s] = c.associateBy { it.openTime / DAY }
-            }
+object Backtest {
+    /**
+     * All coins share one account, as they do live. Decisions on the daily close, filled at the next open,
+     * protective stops fill at the worse of stop or gap open. Funding is charged on every open position.
+     * Scores the days from [from] to [to], at most the latest [window] of them.
+     * [event] gets every order as it happens and [progress] the account after each day.
+     * [halts] applies the live daily loss and drawdown halts, checked on the daily close.
+     */
+    fun portfolio(data: Map<String, List<Candle>>, risk: Risk, costs: Costs = Costs(), window: Int = 1095, start: Double = 10_000.0, traded: Set<String> = data.keys,
+        from: Long = Long.MIN_VALUE, to: Long = Long.MAX_VALUE, halts: Boolean = false,
+        event: (Long, String) -> Unit = { _, _ -> }, progress: (Progress) -> Unit = {}): Report {
+        val bear = Trend.downtrend(requireNotNull(data[Trend.MARKET] ?: data.values.firstOrNull()))
+        class Book(val symbol: String, val c: List<Candle>) {
+            val t = Trend(c, bear)
+            val index = c.indices.associateBy { c[it].openTime / Trend.DAY }
+            var qty = 0.0; var last = 0.0; var pnl = 0.0; var since = 0L; var entry = 0.0
+            var done = 0.0; var closed = 0; var won = 0
         }
-
-        // The same HISTORY day window the live bot loads
-        val window = HashMap<String, HashMap<Long, DayBar>>()
-        fun roll(day: Long) {
-            for ((s, all) in bars) {
-                all[day]?.let { window.getOrPut(s) { HashMap() }[day] = it }
-                window[s]?.let { it.remove(day - Strategy.HISTORY + 1); if (it.isEmpty()) window.remove(s) }
-            }
-        }
-        for (d in first until fromDay) roll(d)
-
-        // Funding only for coins the weights will read
-        val needed = HashSet<String>()
-        for (d in fromDay - 17..toDay) {
-            check(!cancelled()) { "Stopped" }
-            if (d >= fromDay) roll(d)
-            needed += Strategy.universe(window, d, 30)
-            needed += Strategy.universe(window, d, 120)
-        }
-        needed.forEachIndexed { n, s ->
-            check(!cancelled()) { "Stopped" }
-            loading(40 + n * 60 / needed.size, "Funding: $s")
-            val f = history.funding(s, (fromDay - Strategy.FUNDING_DAYS) * DAY, (toDay + 2) * DAY - 1)
-                .groupBy { it.first / DAY }.mapValues { d -> d.value.sumOf { it.second } }
-            bars[s] = bars.getValue(s).mapValues { (d, b) -> b.copy(funding = f[d] ?: 0.0) }
-        }
-        loading(100, "Testing")
-
-        window.clear()
-        for (d in first until fromDay) roll(d)
-        var equity = balance
-        var peak = balance
-        var drawdown = 0.0
-        val coins = HashMap<String, Coin>()
-        val held = HashMap<String, Double>() // weight
-        val open = HashMap<String, Double>() // pnl of the trade in progress
-        val entry = HashMap<String, Double>()
-        var trades = 0
-        var wins = 0
+        val books = data.filterKeys { it in traded }.map { Book(it.key, it.value) }
+        val days = books.flatMap { it.index.keys }.distinct().filter { it in from..to }.sorted().takeLast(window)
+        val trades = ArrayList<Trade>()
+        val curve = ArrayList<Double>()
+        var equity = start
+        var peak = start
+        var dd = 0.0
         var liquidations = 0
-        val memo = HashMap<Long, Map<String, Double>>()
-        fun finish(s: String, time: Long) {
-            val pnl = open.remove(s) ?: return
-            entry.remove(s)
-            val c = coins.getValue(s)
-            c.trades++; trades++
-            if (pnl > 0) { c.wins++; wins++ }
-            event(time, "$s closed %+.2f USDT".format(pnl))
-        }
-        for (d in fromDay..toDay) {
-            check(!cancelled()) { "Stopped" }
-            roll(d)
-            val w = Strategy.weights(window, d, memo).mapValues { it.value * risk.scale }
-            val time = (d + 1) * DAY
-            val start = equity
-            for (s in (w.keys + held.keys).toList()) {
-                val v = w[s] ?: 0.0
-                val before = held[s] ?: 0.0
-                val coin = coins.getOrPut(s) { Coin(s) }
-                fun book(amount: Double) { equity += amount; coin.pnl += amount; open[s] = (open[s] ?: 0.0) + amount }
-                if (before != 0.0 && before * v <= 0) { book(-abs(before) * cost * start); finish(s, time); held.remove(s) }
-                if (v == 0.0) continue
-                val isNew = s !in held
-                book(-(if (isNew) abs(v) else abs(v - before)) * cost * start)
-                val today = prices[s]?.get(d + 1) ?: continue
-                if (isNew) { entry[s] = today.open; open.putIfAbsent(s, 0.0); event(time, "$s ${if (v > 0) "long" else "short"}") }
-                held[s] = v
-                val exit = prices[s]?.get(d + 2)?.open ?: today.close
-                val at = entry.getValue(s)
-                val room = 1.0 / risk.leverage - 0.005
-                if (if (v > 0) today.low <= at * (1 - room) else today.high >= at * (1 + room)) {
-                    // Lose what is left of the margin
-                    val already = v * (today.open / at - 1)
-                    book(-maxOf(0.0, abs(v) / risk.leverage + already) * start)
-                    liquidations++; event(time, "$s LIQUIDATED"); finish(s, time); held.remove(s)
-                    continue
-                }
-                book((v * (exit / today.open - 1) - v * (bars[s]?.get(d + 1)?.funding ?: 0.0)) * start)
+        // Binance takes whole leverage numbers; this is what decides the liquidation price
+        val room1 = 1.0 / kotlin.math.ceil(risk.maxLeverage) - 0.005
+
+        fun fill(b: Book, target: Double, price: Double, time: Long, why: String = "trend ended") {
+            if (b.qty * target < 0) fill(b, 0.0, price, time) // long to short is two trades
+            val delta = target - b.qty
+            if (delta == 0.0) return
+            val cost = Math.abs(delta) * price * (costs.fee + costs.slippage)
+            equity -= cost; b.pnl -= cost
+            val at = "%s at %s".format("%.0f USDT".format(Math.abs(target) * price), number(price))
+            if (b.qty == 0.0) {
+                b.since = time; b.entry = price
+                event(time, "${b.symbol} ${if (target > 0) "bought" else "sold short"} $at")
+            } else if (target != 0.0) {
+                if (Math.abs(target) > Math.abs(b.qty)) b.entry = (b.entry * b.qty + price * delta) / target
+                event(time, "${b.symbol} ${if (Math.abs(target) > Math.abs(b.qty)) "added, now" else "reduced to"} $at")
             }
-            peak = maxOf(peak, equity)
-            drawdown = maxOf(drawdown, (1 - equity / peak) * 100)
-            val halted = halts && risk.breach(equity, peak) != null
-            if (halted) held.keys.toList().forEach { finish(it, time) }
-            report(Progress((d + 2) * DAY, equity, held.size, drawdown, halted, equity - open.values.sum(), trades, wins, liquidations,
-                coins.values.map { it.copy(pnl = it.pnl / balance * 100) }.sortedByDescending { it.pnl }))
-            if (halted || equity <= 0) return
+            b.qty = target
+            if (target == 0.0) {
+                trades.add(Trade(b.symbol, b.since, b.pnl))
+                b.done += b.pnl; b.closed++; if (b.pnl > 0) b.won++
+                event(time, "${b.symbol} closed at ${number(price)} ($why) %+.2f USDT".format(b.pnl))
+                b.pnl = 0.0
+            }
         }
+        fun mark(b: Book, price: Double) {
+            val move = b.qty * (price - b.last)
+            equity += move; b.pnl += move; b.last = price
+        }
+
+        for ((n, day) in days.withIndex()) {
+            val dayStart = equity
+            for (b in books) {
+                val i = b.index[day] ?: continue
+                val bar = b.c[i]
+                if (b.qty != 0.0) mark(b, bar.open)
+                b.last = bar.open
+                if (i < Trend.WARMUP) continue
+                val wanted = risk.weight(b.t.strength[i - 1], b.t.vol[i - 1], books.size)
+                val exposure = books.sumOf { Math.abs(it.qty) * it.last }
+                val room = max(0.0, equity * risk.maxLeverage - (exposure - Math.abs(b.qty) * bar.open))
+                val target = Math.copySign(min(Math.abs(wanted) * equity, room), wanted) / bar.open
+                if (risk.worthTrading(b.qty, target)) fill(b, target, bar.open, bar.openTime)
+                if (b.qty != 0.0) {
+                    val funding = Math.abs(b.qty) * bar.open * costs.fundingPer8h * 3
+                    equity -= funding; b.pnl -= funding
+                    val stop = b.t.stop[i - 1]
+                    val long = b.qty > 0
+                    val liq = b.entry * (1 - Math.signum(b.qty) * room1)
+                    val stopped = stop > 0 && (if (long) bar.low <= stop else bar.high >= stop)
+                    // The stop fills first unless it sits beyond the liquidation price or the day opens past it
+                    val stopFirst = stopped && (if (long) stop > liq && bar.open > liq else stop < liq && bar.open < liq)
+                    if (!stopFirst && (if (long) bar.low <= liq else bar.high >= liq)) {
+                        // All the margin of this position is gone
+                        mark(b, b.entry * (1 - Math.signum(b.qty) / kotlin.math.ceil(risk.maxLeverage)))
+                        liquidations++
+                        fill(b, 0.0, liq, bar.closeTime, "LIQUIDATED")
+                    } else if (stopped) { val exit = if (long) min(bar.open, stop) else max(bar.open, stop); mark(b, exit); fill(b, 0.0, exit, bar.closeTime, "stop hit") }
+                    else mark(b, bar.close)
+                }
+            }
+            peak = max(peak, equity)
+            dd = max(dd, (peak - equity) / peak)
+            curve.add(equity)
+            val halted = if (halts) risk.breach(equity, dayStart, peak) else null
+            val last = n == days.lastIndex || halted != null || equity <= 0
+            val time = (day + 1) * Trend.DAY
+            if (last) for (b in books) if (b.qty != 0.0) fill(b, 0.0, b.last, time, halted ?: "end of test")
+            if (last) { dd = max(dd, (peak - equity) / peak); curve[curve.lastIndex] = equity }
+            progress(Progress(time, equity, equity - books.sumOf { it.pnl }, books.count { it.qty != 0.0 }, dd * 100,
+                trades.size, books.sumOf { it.won }, liquidations,
+                books.map { Coin(it.symbol, (it.done + it.pnl) / start * 100, it.closed, it.won) }.sortedByDescending { it.pnl }, halted))
+            if (last) break
+        }
+        val yearAgo = if (curve.size > 365) curve[curve.size - 366] else start
+        return Report((equity / start - 1) * 100, dd * 100, trades, (equity / yearAgo - 1) * 100, curve.size)
     }
+
+    private fun number(v: Double) = if (v >= 100) "%.2f".format(v) else "%.5g".format(v)
 }

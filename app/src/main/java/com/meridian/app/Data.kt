@@ -46,22 +46,27 @@ object Vault {
 
 class Settings(private val context: Context) {
     val store = PrefStore(context, "settings")
-    /** A new key, so a switch left on by an old version never starts real trading by itself. */
     var live: Boolean
-        get() = store.get("live12") == "true"
-        set(v) = store.put("live12", "$v")
+        get() = store.get("live16") == "true"
+        set(v) = store.put("live16", "$v")
     var running: Boolean
         get() = store.get("running") == "true"
         set(v) = store.put("running", "$v")
-    val symbols get() = (store.get("symbols10") ?: "BTCUSDT,ETHUSDT,BNBUSDT,SOLUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,AVAXUSDT,LINKUSDT,LTCUSDT")
-        .split(",").map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct()
-    val risk get() = Risk(scale = (store.get("size12")?.toDouble() ?: 95.0) / 100, leverage = store.get("lev12")?.toInt() ?: 1)
+    val symbols get() = (store.get("symbols10") ?: DEFAULT_SYMBOLS.joinToString(",")).split(",").map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct()
+    val risk get() = Risk(riskPerTrade = (store.get("risk")?.toDouble() ?: 0.5).coerceAtMost(1.0) / 100, maxLeverage = store.get("lev")?.toDouble() ?: 2.0)
     private val mode get() = if (live) "live" else "test"
-    fun state() = PrefStore(context, "state9_$mode")
+    fun state() = PrefStore(context, "state16_$mode")
+
+    /** Live trading needs a passing portfolio backtest from the last 7 days, on these coins and risk settings. */
+    fun passKey() = "v6/${risk.riskPerTrade}/${risk.maxLeverage}/${symbols.sorted().joinToString("+")}"
+    fun passed(): Boolean {
+        val (at, settings) = store.get("passed16")?.split("|") ?: return false
+        return settings == passKey() && System.currentTimeMillis() - at.toLong() < 7 * 86_400_000L
+    }
 
     fun client() = Binance(Vault.load(store, "key_$mode"), Vault.load(store, "secret_$mode"), testnet = !live)
     fun saveKeys(key: String, secret: String) { Vault.save(store, "key_$mode", key); Vault.save(store, "secret_$mode", secret) }
-    fun engine(log: (String) -> Unit) = Engine(client(), Binance("", "", testnet = false), state(), Config(risk), log)
+    fun engine(log: (String) -> Unit) = Engine(client(), state(), Config(symbols, risk), log)
 
     @Synchronized
     fun log(line: String) {

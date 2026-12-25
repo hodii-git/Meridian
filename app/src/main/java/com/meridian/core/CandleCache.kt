@@ -11,16 +11,10 @@ import java.util.zip.GZIPOutputStream
 class CandleCache(private val dir: File) {
     private val day = 86_400_000L
 
-    fun candles(symbol: String, interval: String, start: Long, end: Long, fetch: (Long, Long) -> List<Candle>): List<Candle> {
-        val span = day * when (interval) { "1m" -> 1; "2h" -> 40; else -> 400 }
-        return blocks("$interval/$symbol", span, start, end, fetch, { c ->
-            writeLong(c.openTime); writeDouble(c.open); writeDouble(c.high); writeDouble(c.low); writeDouble(c.close)
-            writeLong(c.closeTime); writeDouble(c.quoteVolume); writeDouble(c.trades); writeDouble(c.takerBuy)
-        }, { Candle(readLong(), readDouble(), readDouble(), readDouble(), readDouble(), readLong(), readDouble(), readDouble(), readDouble()) }, { it.openTime })
-    }
-
-    fun funding(symbol: String, start: Long, end: Long, fetch: (Long, Long) -> List<Pair<Long, Double>>) =
-        blocks("funding/$symbol", 30 * day, start, end, fetch, { writeLong(it.first); writeDouble(it.second) }, { readLong() to readDouble() }, { it.first })
+    fun candles(symbol: String, interval: String, start: Long, end: Long, fetch: (Long, Long) -> List<Candle>): List<Candle> =
+        blocks("$interval/$symbol", 400 * day, start, end, fetch, { c ->
+            writeLong(c.openTime); writeDouble(c.open); writeDouble(c.high); writeDouble(c.low); writeDouble(c.close); writeLong(c.closeTime)
+        }, { Candle(readLong(), readDouble(), readDouble(), readDouble(), readDouble(), readLong()) }, { it.openTime })
 
     private fun <T> blocks(path: String, span: Long, start: Long, end: Long, fetch: (Long, Long) -> List<T>,
         save: DataOutputStream.(T) -> Unit, load: DataInputStream.() -> T, time: (T) -> Long): List<T> {
