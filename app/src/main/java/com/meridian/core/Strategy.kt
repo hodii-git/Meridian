@@ -16,6 +16,10 @@ data class DayBar(val close: Double, val quoteVolume: Double, val funding: Doubl
  */
 object Strategy {
     const val HISTORY = 75
+    /** At most this many coins are held: the strongest half as longs and the strongest half as shorts. */
+    const val MAX_POSITIONS = 10
+    /** About the largest combined weight a coin gets when every sleeve picks it. Scores 100. */
+    private const val FULL_CONFIDENCE = 0.065
     /** Days of funding the weights read, counting the days used to measure recent swings. */
     const val FUNDING_DAYS = 50
     private const val SWING_DAYS = 10
@@ -61,10 +65,12 @@ object Strategy {
 
     /**
      * The five sleeves, made smaller when their own last 10 days swung hard. Never made bigger.
+     * Only the most confident MAX_POSITIONS coins are kept, and confidence is filled with their 0-100 scores.
      * memo keeps finished days so a backtest does not work them out again.
      */
-    fun weights(data: Map<String, Map<Long, DayBar>>, day: Long, memo: MutableMap<Long, Map<String, Double>> = HashMap()): Map<String, Double> {
-        fun at(d: Long) = memo.getOrPut(d) { sleeves(data, d) }
+    fun weights(data: Map<String, Map<Long, DayBar>>, day: Long, memo: MutableMap<Long, Map<String, Double>> = HashMap(),
+                confidence: MutableMap<String, Int> = HashMap()): Map<String, Double> {
+        fun at(d: Long) = memo.getOrPut(d) { strongest(sleeves(data, d)) }
         val returns = (day - SWING_DAYS until day).map { d ->
             val now = at(d)
             val before = at(d - 1)
@@ -79,7 +85,17 @@ object Strategy {
         val mean = returns.average()
         val swing = sqrt(returns.sumOf { (it - mean) * (it - mean) } / (returns.size - 1) * 365)
         val size = if (swing > MAX_SWING) MAX_SWING / swing else 1.0
+        at(day).forEach { (s, w) -> confidence[s] = confidence(w) }
         return at(day).mapValues { it.value * size }
+    }
+
+    /** How strongly the sleeves agree on a coin: its combined weight, long or short. */
+    fun confidence(weight: Double): Int = kotlin.math.min(100.0, kotlin.math.abs(weight) / FULL_CONFIDENCE * 100).toInt()
+
+    fun strongest(weights: Map<String, Double>): Map<String, Double> {
+        val ranked = weights.entries.sortedWith(compareByDescending<Map.Entry<String, Double>> { kotlin.math.abs(it.value) }.thenBy { it.key })
+        return (ranked.filter { it.value > 0 }.take(MAX_POSITIONS / 2) + ranked.filter { it.value < 0 }.take(MAX_POSITIONS / 2))
+            .associate { it.key to it.value }
     }
 
     private fun buyers(bars: Map<Long, DayBar>, day: Long, lookback: Int): Double? {

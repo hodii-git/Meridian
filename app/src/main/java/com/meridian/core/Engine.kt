@@ -59,7 +59,7 @@ class Engine(
 
     /** Weights decided on the close of [day], cached so a retry does not reload the market. */
     private fun targets(day: Long): Map<String, Double>? {
-        if (store.get("targetDay") == "$day") return decode(store.get("targets"))
+        if (store.get("targetDay10") == "$day") return decode(store.get("targets"))
         val symbols = market.universe().filter(Strategy::tradable)
         val data = HashMap<String, Map<Long, DayBar>>()
         var failed = 0
@@ -75,9 +75,11 @@ class Engine(
             data[s] = data.getValue(s).mapValues { (d, b) -> b.copy(funding = funding[d] ?: 0.0) }
             pause(700) // Binance limits funding history requests
         }
-        val targets = Strategy.weights(data, day)
+        val confidence = HashMap<String, Int>()
+        val targets = Strategy.weights(data, day, confidence = confidence)
+        store.put("confidence", confidence.entries.joinToString(";") { "${it.key},${it.value}" })
         store.put("targets", targets.entries.joinToString(";") { "${it.key},${it.value}" })
-        store.put("targetDay", "$day")
+        store.put("targetDay10", "$day")
         store.put("signalsAt", "${market.now()}")
         return targets
     }
@@ -117,11 +119,14 @@ class Engine(
         val reduce = change < 0
         // Too small to trade: leave as is. Reducing orders have no minimum value.
         if (qty < f.minQty || (!reduce && qty * price < f.minNotional)) return
+        // A failed close must not let a new coin push the book over the limit
+        if (pos == null) check(ex.positions().count { it.symbol in book() && it.symbol != symbol } < Strategy.MAX_POSITIONS) { "position limit reached, not opened" }
         if (!reduce) ex.prepare(symbol, cfg.risk.leverage)
         // Recorded BEFORE sending, so a lost reply still leaves the position managed
         save(book().apply { add(symbol) })
         ex.market(symbol, (target > 0) != reduce, qtyText, reduce)
-        log("$symbol: ${if (reduce) "reduced" else if (target > 0) "bought" else "shorted"} $qtyText")
+        val score = (store.get("confidence") ?: "").split(";").firstOrNull { it.substringBefore(',') == symbol }?.substringAfter(',')
+        log("$symbol: ${if (reduce) "reduced" else if (target > 0) "bought" else "shorted"} $qtyText" + (score?.let { " (confidence $it)" } ?: ""))
     }
 
     private fun close(symbol: String, pos: Position) {

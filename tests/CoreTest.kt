@@ -66,6 +66,13 @@ fun main() {
         check(x.pos.values.sumOf { kotlin.math.abs(it.amount) * it.mark } <= x.equity)
         val n = x.orders; x.time += 3_600_000; e.cycle(); check(x.orders == n)
     }
+    t("never more than 10 positions, strongest first") {
+        val many = (1..30).associate { "S$it" to (if (it % 2 == 0) it else -it) / 1000.0 }
+        val kept = Strategy.strongest(many)
+        check(kept.size == 10 && kept.values.count { it > 0 } == 5 && "S30" in kept && "S2" !in kept)
+        check(Strategy.confidence(0.0325) == 50 && Strategy.confidence(-1.0) == 100)
+        val x = Fake(); engine(x).cycle(); check(x.pos.size <= Strategy.MAX_POSITIONS)
+    }
     t("a lost reply does not double a position") {
         val x = Fake().apply { loseReply = true }; val e = engine(x); e.cycle()
         val before = x.pos.mapValues { it.value.amount }; val n = x.orders

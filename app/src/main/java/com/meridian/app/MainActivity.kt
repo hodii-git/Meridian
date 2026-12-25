@@ -136,13 +136,14 @@ class MainActivity : Activity() {
     private fun liveMarket(): JSONObject {
         val targets = (settings.state().get("targets") ?: "").split(";").filter { it.isNotEmpty() }
             .associate { it.substringBefore(',') to it.substringAfter(',').toDouble() }
+        val scores = scores()
         val rows = JSONArray()
         for (symbol in settings.symbols) {
             val row = JSONObject().put("symbol", symbol)
             try {
                 val now = System.currentTimeMillis()
                 row.put("price", public.price(symbol)).put("weight", (targets[symbol] ?: 0.0) * settings.risk.scale * 100)
-                    .put("closes", (now / DAY + 1) * DAY)
+                    .put("closes", (now / DAY + 1) * DAY).put("confidence", scores[symbol] ?: 0)
             } catch (e: Exception) { row.put("error", e.message ?: "No data") }
             rows.put(row)
         }
@@ -218,13 +219,17 @@ class MainActivity : Activity() {
             .put("lossLimit", settings.risk.maxDrawdown * 100).put("at", System.currentTimeMillis())
     }
 
+    private fun scores() = (settings.state().get("confidence") ?: "").split(";").filter { it.isNotEmpty() }
+        .associate { it.substringBefore(',') to it.substringAfter(',').toInt() }
+
     /** The result of the bot's latest scan. */
     private fun market(): JSONObject {
         val state = settings.state()
         val rows = JSONArray()
+        val scores = scores()
         (state.get("targets") ?: "").split(";").filter { it.isNotEmpty() }
             .map { it.substringBefore(',') to it.substringAfter(',').toDouble() }.sortedByDescending { it.second }
-            .forEach { rows.put(JSONObject().put("symbol", it.first).put("weight", it.second * settings.risk.scale * 100)) }
+            .forEach { rows.put(JSONObject().put("symbol", it.first).put("weight", it.second * settings.risk.scale * 100).put("confidence", scores[it.first] ?: 0)) }
         return JSONObject().put("rows", rows).put("at", state.get("signalsAt")?.toLong() ?: 0L)
     }
 

@@ -1,4 +1,4 @@
-# Meridian 12
+# Meridian 13
 
 Personal Binance USDS-M futures bot for Android. Starts on testnet; the live switch is on the Bot tab.
 
@@ -10,7 +10,10 @@ Once a day, just after 00:00 UTC, it averages seven long/short sleeves:
 - buyer pressure (share of value from aggressive buyers over 7, 14 and 30 days) on the top 30
 - buyer pressure on the top 120
 
-Each buys the top fifth and shorts the bottom fifth. Positions are 95% of the tested weights, isolated, 1x.
+Each buys the top fifth and shorts the bottom fifth. Only the 5 strongest longs and 5 strongest shorts are
+held (10 at most). Confidence (0-100) is the size of the coin's combined weight.
+Tested to Oct 2026 with that limit: 2021-22 +65%, 2023-24 +67%, 2025 +80%, 2026 +28%, worst drop 14%.
+(Without the limit: +96%, +78%, +100%, +38%, 12%.) The limit was picked from 10 variants. Positions are 95% of the tested weights, isolated, 1x.
 No per-coin stops (the test had none). A 30% drawdown closes the bot's positions and halts.
 
 The whole book is made smaller when its own last 10 days swung harder than 30% a year, and is never made bigger.

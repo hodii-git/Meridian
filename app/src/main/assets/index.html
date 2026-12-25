@@ -287,7 +287,7 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
   }
   function liveCard() {
     if (!mkt || !mkt.at) return card("Short signals", empty("Worked out when the bot first runs, then daily just after 00:00 UTC."));
-    var row = function (r) { return h("li", {}, h("div", { class: "line" }, av(r.symbol), h("div", { class: "who" }, h("b", {}, r.symbol), h("span", {}, r.weight > 0 ? "Long" : "Short")), h("div", { class: "amt " + tone(r.weight) }, signed(r.weight) + "%"))); };
+    var row = function (r) { return h("li", {}, h("div", { class: "line" }, av(r.symbol), h("div", { class: "who" }, h("b", {}, r.symbol), h("span", {}, (r.weight > 0 ? "Long" : "Short") + " · confidence " + r.confidence)), h("div", { class: "amt " + tone(r.weight) }, signed(r.weight) + "%"))); };
     var list = function (title, rows) { return card(title, [rows.length ? h("ul", { class: "list" }, rows.map(row)) : empty("None."), h("p", { class: "small muted", style: "margin:0" }, "Share of equity. Worked out " + when(mkt.at))]); };
     return [list("Short signals", mkt.rows.filter(function (r) { return r.weight < 0; })), list("Target portfolio", mkt.rows)];
   }
@@ -318,7 +318,7 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
     if (!trend) return card("Live market", empty("Loading prices…"));
     return card("Live market", [h("ul", { class: "list" }, trend.rows.map(function (r) {
       if (r.error) return h("li", {}, h("b", {}, r.symbol), h("p", { class: "err" }, r.error));
-      return h("li", {}, h("div", { class: "line" }, av(r.symbol), h("div", { class: "who" }, h("b", {}, r.symbol), h("span", {}, r.weight > 0 ? "Long " + signed(r.weight) + "%" : r.weight < 0 ? "Short " + signed(r.weight) + "%" : "No position")), h("div", { class: "rt" }, h("div", { class: "amt" }, price(r.price)))),
+      return h("li", {}, h("div", { class: "line" }, av(r.symbol), h("div", { class: "who" }, h("b", {}, r.symbol), h("span", {}, r.weight > 0 ? "Long " + signed(r.weight) + "% · confidence " + r.confidence : r.weight < 0 ? "Short " + signed(r.weight) + "% · confidence " + r.confidence : "No position")), h("div", { class: "rt" }, h("div", { class: "amt" }, price(r.price)))),
         h("p", { class: "small muted", style: "margin:0" }, "Daily close " + when(r.closes)));
     }))], h("span", { class: "pill s-paid" }, "Live"));
   }
