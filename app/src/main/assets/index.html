@@ -297,7 +297,7 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
   function today() { return new Date().toISOString().slice(0, 10); }
   var btLoaded = false;
   function btSettings() {
-    return card("Backtest settings", [btField("from", "From", "date"), btField("to", "To (blank means today)", "date"), btField("balance", "Starting balance (USDT)", "number"), btField("lev", "Backtest leverage cap (1 to 3)", "number"),
+    return card("Backtest settings", [btField("from", "From", "date"), btField("to", "To (blank means today)", "date"), btField("balance", "Starting balance (USDT)", "number"), btField("lev", "Backtest leverage (1 to 20)", "number"),
       btn("Safety halts (3% day, 15% drawdown): " + (btForm.halts ? "on" : "off"), "btn", function () { btForm.halts = !btForm.halts; render(); }),
       btn("Save backtest settings", "btn primary", function () { call("btSave", btForm).then(function () { msg = "Saved."; render(); window.scrollTo(0, 0); }, fail); })]);
   }
@@ -401,10 +401,11 @@ textarea{resize:vertical;font-variant-numeric:tabular-nums}
       call("save", { key: $("key").value, secret: $("secret").value, symbols: $("symbols").value, risk: $("risk").value, lev: $("lev").value }).then(function () { form = {}; msg = "Saved."; err = histErr = ""; snap = hist = trend = null; lastTrend = 0; pull(); }, fail);
       window.scrollTo(0, 0);
     };
-    out.push(card("Position size", [field("risk", "Position size setting (0.5 is tested, max 1)", "number", b.risk),
-      h("p", { class: "small muted" }, "1 doubles every position compared with 0.5, and roughly the drawdown. No coin goes above 15% of equity at 0.5. Stop the bot before saving."),
-      btn("Save position size", "btn primary", saveAll)]));
-    out.push(card("Settings", [field("key", (b.live ? "Real Binance" : "Demo Trading") + " API key (blank keeps the saved one)", "password", ""), field("secret", "API secret", "password", ""), field("symbols", "Symbols the bot trades, comma separated", "text", b.symbolText), field("lev", "Max leverage (1 to 3)", "number", b.lev),
+    out.push(card("Position size and leverage", [field("risk", "Your own money in positions when all coins are open, % (1 to 95)", "number", b.risk),
+      field("lev", "Leverage (1 to 20)", "number", b.lev),
+      h("p", { class: "small muted" }, "Each coin gets an equal part: 75% on 10,000 USDT with 10 coins is 750 per coin, times leverage. The bot halts after a 3% day or a 15% drop, and higher settings reach that sooner. At 10x a 10% move against a position liquidates it. Stop the bot before saving."),
+      btn("Save size and leverage", "btn primary", saveAll)]));
+    out.push(card("Settings", [field("key", (b.live ? "Real Binance" : "Demo Trading") + " API key (blank keeps the saved one)", "password", ""), field("secret", "API secret", "password", ""), field("symbols", "Symbols the bot trades, comma separated", "text", b.symbolText),
       btn("Save settings", "btn primary", saveAll), h("p", { class: "small muted" }, b.hasKey ? "An API key is saved." : "No API key saved.")]));
     out.push(btSettings());
     out.push(card("Controls", h("div", { class: "row wrapRow" }, btn("Reset after a halt", "btn", function () { call("reset").then(function () { msg = "Halt cleared."; pull(); }, fail); }), btn("Allow background running", "btn", function () { call("battery").catch(fail); }))));

@@ -187,7 +187,7 @@ class MainActivity : Activity() {
         val mode = if (settings.live) "live" else "test"
         return JSONObject().put("live", settings.live).put("running", settings.running)
             .put("bt", settings.store.get("bt16")?.let { JSONObject(it) } ?: JSONObject.NULL).put("symbolText", settings.symbols.joinToString(","))
-            .put("risk", settings.store.get("risk") ?: "0.5").put("lev", settings.store.get("lev") ?: "2")
+            .put("risk", settings.store.get("size17") ?: "75").put("lev", settings.store.get("lev17") ?: "1")
             .put("result", settings.store.get("result16")?.let { JSONObject(it) } ?: JSONObject.NULL).put("passed", settings.passed())
             .put("status", if (settings.running) settings.store.get("status") ?: "Starting" else "The bot is stopped")
             .put("hasKey", settings.store.get("key_$mode") != null).put("log", settings.store.get("log") ?: "")
@@ -241,14 +241,14 @@ class MainActivity : Activity() {
         requireStopped()
         val r = a.getString("risk").toDouble()
         val l = a.getString("lev").toDouble()
-        Risk(riskPerTrade = r / 100, maxLeverage = l) // validates
+        Risk(size = r / 100, maxLeverage = l) // validates
         val symbols = a.getString("symbols").trim()
         require(symbols.isNotEmpty()) { "Enter at least one symbol" }
         val key = a.getString("key").trim()
         val secret = a.getString("secret").trim()
         if (key.isNotEmpty() || secret.isNotEmpty()) { require(key.isNotEmpty() && secret.isNotEmpty()) { "Enter both key and secret" }; settings.saveKeys(key, secret); client = null }
-        settings.store.put("risk", "$r")
-        settings.store.put("lev", "$l")
+        settings.store.put("size17", "$r")
+        settings.store.put("lev17", "$l")
         settings.store.put("symbols10", symbols)
     }
 }

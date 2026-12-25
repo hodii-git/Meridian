@@ -52,11 +52,10 @@ fun main() {
     t("HMAC matches the RFC 4231 vector") { check(sign("Jefe", "what do ya want for nothing?") == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843") }
     t("JSON parsing") { val v = Json.parse("""{"a":[1,"2\n",true,null],"b":{"c":-1.5e2}}""").obj(); check(v["a"].arr()[1] == "2\n" && v["b"].obj()["c"].num() == -150.0) }
     t("quantity floors to step") { check(floorTo(0.123456, BigDecimal("0.001")) == "0.123") }
-    t("sizing is volatility scaled and capped") {
-        val r = Risk()
-        check(r.weight(0.0, 0.5, 10) == 0.0)
-        check(r.weight(1.0, 0.5, 10) > r.weight(1.0, 1.0, 10))
-        check(r.weight(1.0, 0.0001, 10) == 0.15)
+    t("all coins open use the chosen share of the balance, times leverage") {
+        check(kotlin.math.abs((1..10).sumOf { Risk().weight(if (it % 2 == 0) 1.0 else -0.17, 0.3 * it, 10) * if (it % 2 == 0) 1 else -1 } - 0.75) < 1e-9)
+        val r = Risk(size = 0.7, maxLeverage = 5.0)
+        check(kotlin.math.abs(r.weight(0.17, 0.5, 10) - 0.35) < 1e-9 && r.weight(0.0, 0.5, 10) == 0.0)
         check(!r.worthTrading(1.0, 1.1) && r.worthTrading(1.0, 1.5) && r.worthTrading(1.0, 0.0))
     }
     t("no lookahead: future days do not change a signal") {
@@ -140,7 +139,7 @@ fun main() {
     }
     t("safety halt stops the replay") {
         val steps = ArrayList<Progress>()
-        Backtest.portfolio(market(7), Risk(riskPerTrade = 0.01, maxLeverage = 3.0, maxDrawdown = 0.02), halts = true, progress = { steps.add(it) })
+        Backtest.portfolio(market(7), Risk(maxLeverage = 3.0, maxDrawdown = 0.02), halts = true, progress = { steps.add(it) })
         check(steps.last().halted != null && steps.last().open == 0 && steps.size < 1095)
     }
     println("$passed tests passed")

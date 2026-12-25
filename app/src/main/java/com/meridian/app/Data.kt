@@ -53,12 +53,12 @@ class Settings(private val context: Context) {
         get() = store.get("running") == "true"
         set(v) = store.put("running", "$v")
     val symbols get() = (store.get("symbols10") ?: DEFAULT_SYMBOLS.joinToString(",")).split(",").map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct()
-    val risk get() = Risk(riskPerTrade = (store.get("risk")?.toDouble() ?: 0.5).coerceAtMost(1.0) / 100, maxLeverage = store.get("lev")?.toDouble() ?: 2.0)
+    val risk get() = Risk(size = (store.get("size17")?.toDouble() ?: 75.0) / 100, maxLeverage = store.get("lev17")?.toDouble() ?: 1.0)
     private val mode get() = if (live) "live" else "test"
     fun state() = PrefStore(context, "state16_$mode")
 
     /** Live trading needs a passing portfolio backtest from the last 7 days, on these coins and risk settings. */
-    fun passKey() = "v6/${risk.riskPerTrade}/${risk.maxLeverage}/${symbols.sorted().joinToString("+")}"
+    fun passKey() = "v6/${risk.size}/${risk.maxLeverage}/${symbols.sorted().joinToString("+")}"
     fun passed(): Boolean {
         val (at, settings) = store.get("passed16")?.split("|") ?: return false
         return settings == passKey() && System.currentTimeMillis() - at.toLong() < 7 * 86_400_000L

@@ -43,7 +43,7 @@ class Backtests(private val settings: Settings, private val cache: CandleCache, 
         val balance = a.getString("balance").toDouble()
         require(balance >= 100) { "Start with at least 100 USDT" }
         val lev = a.getString("lev").toDouble()
-        require(lev >= 1 && lev <= 3) { "Leverage must be 1 to 3 for this strategy" }
+        require(lev >= 1 && lev <= 20) { "Leverage must be 1 to 20" }
         val risk = settings.risk.copy(maxLeverage = lev)
         val halts = a.getBoolean("halts")
         val symbols = settings.symbols

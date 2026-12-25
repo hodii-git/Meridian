@@ -29,7 +29,7 @@ PASS = profitable over 3 years and the last year, profit factor >= 1.2, drawdown
 The short rule was chosen AFTER seeing 2025-2026 results, so a pass is not independent evidence.
 
 ## Backtest (v16: v6 trader, v15 screens)
-Set From, To, balance, leverage (1 to 3) and halts under Backtest settings on the Bot tab. The test replays day by
+Set From, To, balance, leverage (1 to 20) and halts under Backtest settings on the Bot tab. The test replays day by
 day and lists every order. It decides on the daily close and fills at the next open, so dates matter but
 times of day do not. Funding is a flat 0.01% per 8 hours. Live mode needs a pass on at least 3 years
 ending within the last week, with halts off and the saved leverage.
@@ -38,7 +38,7 @@ Before installing over v13 to v15, close positions that version opened. v6 manag
 symbols, and the v13 to v15 state is not carried over.
 
 ## Safety
-- No coin above 15% of equity, total exposure capped by the leverage setting, isolated margin
+- Position size is your own money across all coins (1-95%, default 75), split equally; leverage (1-20) multiplies it. Isolated margin. Signal strength and volatility no longer change size
 - 3% daily loss or 15% drawdown closes everything and halts until you reset
 - Stops rest on Binance; if one cannot be placed, the position is closed
 - The bot buys and sells short. It manages every position on its symbols.
