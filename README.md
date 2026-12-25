@@ -21,7 +21,7 @@ Tested to Oct 2026: 2021-22 +114%, 2023-24 +110%, 2025 +115%, 2026 +51%, May-Aug
 **Live safety net.** On every finished 2 hour candle it closes a coin that has reversed badly (24 average candle ranges from its best price, or 10 ranges under water with the short trend against it) and reopens it if the move recovers. It works only while the bot is running, and the Backtest tab does not include it. Tested on 2 hour candles to 19 Nov 2026, without then with it: 2021-22 +118% / +129%, 2023-24 +112% / +129%, 2025 +118% / +122%, 2026 to Oct +48% / +44%, May-Aug 2026 +1% / +2%, worst drop 15% / 16%. November uses estimated funding.
 
 Positions are 95% of the tested weights, isolated, 1x.
-No per-coin stops (the test had none). A 30% drawdown closes the bot's positions and halts.
+No stop orders are placed on Binance. A 30% drawdown closes the bot's positions and halts.
 
 The whole book is made smaller when its own last 10 days swung harder than 30% a year, and is never made bigger.
 
